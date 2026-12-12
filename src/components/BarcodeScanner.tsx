@@ -8,7 +8,7 @@ export function BarcodeScanner({ onDetected }: { onDetected: (code: string) => v
   const [error, setError] = useState<string | null>(null);
   const idRef = useRef(`scanner-${Math.random().toString(36).slice(2)}`);
   const onDetectedRef = useRef(onDetected);
-  const lastScanRef = useRef<{ code: string; at: number } | null>(null);
+  const cameraQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     onDetectedRef.current = onDetected;
@@ -16,57 +16,36 @@ export function BarcodeScanner({ onDetected }: { onDetected: (code: string) => v
 
   useEffect(() => {
     if (!open) return;
-    type Scanner = {
-      start: (
-        camera: { facingMode: string },
-        config: { fps: number; qrbox: { width: number; height: number } },
-        onDecode: (text: string) => void,
-        onError: () => void,
-      ) => Promise<unknown>;
-      stop: () => Promise<void>;
-      clear: () => void;
-      isScanning: boolean;
-    };
-    let scanner: Scanner | null = null;
     let cancelled = false;
+    let detected = false;
+    let scanner: import("html5-qrcode").Html5Qrcode | null = null;
     setError(null);
 
-    async function stopScanner(s: Scanner) {
-      try {
-        if (s.isScanning) await s.stop();
-      } catch {
-        // scanner already stopped or never started
-      }
-      try {
-        s.clear();
-      } catch {
-        // scanner already cleared
-      }
-    }
-
-    (async () => {
+    // Serialize startup and shutdown so a pending permission request cannot leave
+    // the camera running or collide with a newly opened scanner.
+    cameraQueueRef.current = cameraQueueRef.current.then(async () => {
       try {
         const { Html5Qrcode } = await import("html5-qrcode");
-        await new Promise((r) => setTimeout(r, 50));
         if (cancelled) return;
-        const s = new Html5Qrcode(idRef.current) as unknown as Scanner;
-        scanner = s;
-        await s.start(
+        scanner = new Html5Qrcode(idRef.current);
+        await scanner.start(
           { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 260, height: 140 } },
+          {
+            fps: 10,
+            qrbox: (width, height) => ({
+              width: Math.floor(width * 0.8),
+              height: Math.floor(height * 0.5),
+            }),
+          },
           (text) => {
-            if (cancelled) return;
             const code = text.trim();
-            if (!code) return;
-            const now = Date.now();
-            if (lastScanRef.current?.code === code && now - lastScanRef.current.at < 1000) return;
-            lastScanRef.current = { code, at: now };
+            if (cancelled || detected || !code) return;
+            detected = true;
             onDetectedRef.current(code);
             setOpen(false);
           },
           () => {},
         );
-        if (cancelled) await stopScanner(s);
       } catch (e) {
         if (cancelled) return;
         const name = e instanceof Error ? e.name : "";
@@ -76,14 +55,29 @@ export function BarcodeScanner({ onDetected }: { onDetected: (code: string) => v
         setError(
           denied
             ? "تم رفض إذن الكاميرا. الرجاء السماح بالوصول للكاميرا من إعدادات المتصفح ثم إعادة المحاولة."
-            : "تعذر تشغيل الكاميرا. الرجاء السماح بالوصول للكاميرا، والتأكد من عدم استخدامها من تطبيق آخر.",
+            : "تعذر تشغيل الكاميرا. تأكد من توفرها والسماح باستخدامها وفتح الموقع عبر اتصال آمن (HTTPS).",
         );
       }
-    })();
+    });
+
     return () => {
       cancelled = true;
-      if (scanner) void stopScanner(scanner);
-      scanner = null;
+      cameraQueueRef.current = cameraQueueRef.current
+        .then(async () => {
+          if (!scanner) return;
+          try {
+            if (scanner.isScanning) await scanner.stop();
+          } finally {
+            try {
+              scanner.clear();
+            } catch {
+              // The scanner may have failed before it started.
+            }
+          }
+        })
+        .catch(() => {
+          // A failed shutdown should not prevent a later scan attempt.
+        });
     };
   }, [open]);
 
@@ -99,12 +93,16 @@ export function BarcodeScanner({ onDetected }: { onDetected: (code: string) => v
         <ScanLine className="size-5" />
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent dir="rtl">
+        <DialogContent dir="rtl" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>وجّه الكاميرا نحو الباركود</DialogTitle>
           </DialogHeader>
           <div id={idRef.current} className="overflow-hidden rounded-lg bg-muted min-h-64" />
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
           <Button variant="outline" onClick={() => setOpen(false)}>
             <X className="size-4" /> إغلاق
           </Button>

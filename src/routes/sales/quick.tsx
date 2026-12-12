@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { SalesDocumentHeader, SalesTotals } from "@/components/SalesWorkspace";
+import { BarcodeScanner } from "@/components/BarcodeScanner";
 import { AppShell } from "@/components/AppShell";
 import { useInventory, type Product } from "@/hooks/use-inventory";
 import { useAuth } from "@/lib/use-auth";
@@ -538,6 +539,15 @@ export function QuickSalePage() {
     win.document.close();
   }
 
+  function handleCameraBarcode(code: string) {
+    const product = findByCode(products, code);
+    if (!product) {
+      toast.error("الصنف غير موجود");
+      return;
+    }
+    addToCart(product);
+  }
+
   function handleProductSearch(e: React.KeyboardEvent<HTMLInputElement>, barcodeOnly = false) {
     if (e.key === "Enter") {
       const code = e.currentTarget.value.trim();
@@ -708,15 +718,18 @@ export function QuickSalePage() {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="quick-barcode">الباركود</Label>
-                  <div className="relative">
-                    <Barcode className="absolute start-3 top-1/2 size-5 -translate-y-1/2 text-primary" />
-                    <Input
-                      id="quick-barcode"
-                      ref={barcodeInputRef}
-                      placeholder="رقم الباركود"
-                      onKeyDown={(e) => handleProductSearch(e, true)}
-                      className="ps-11"
-                    />
+                  <div className="flex gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <Barcode className="absolute start-3 top-1/2 size-5 -translate-y-1/2 text-primary" />
+                      <Input
+                        id="quick-barcode"
+                        ref={barcodeInputRef}
+                        placeholder="رقم الباركود"
+                        onKeyDown={(e) => handleProductSearch(e, true)}
+                        className="ps-11"
+                      />
+                    </div>
+                    <BarcodeScanner onDetected={handleCameraBarcode} />
                   </div>
                 </div>
               </div>

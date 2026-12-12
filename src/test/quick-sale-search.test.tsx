@@ -47,6 +47,16 @@ const fixtures = vi.hoisted(() => ({
   sharePdf: vi.fn(),
 }));
 
+vi.mock("@/components/BarcodeScanner", () => ({
+  BarcodeScanner: ({ onDetected }: { onDetected: (code: string) => void }) => (
+    <div>
+      <button onClick={() => onDetected("99001")}>مسح صنف بالكاميرا</button>
+      <button onClick={() => onDetected("444")}>مسح صنف غير متوفر</button>
+      <button onClick={() => onDetected("missing")}>مسح صنف مجهول</button>
+    </div>
+  ),
+}));
+
 vi.mock("@/components/AppShell", () => ({
   AppShell: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -148,6 +158,16 @@ describe("quick sale product search", () => {
     fireEvent.keyDown(barcode, { key: "Enter" });
     expect(within(screen.getByLabelText("أصناف البيع")).getByText("أرز")).toBeInTheDocument();
     expect(barcode.value).toBe("");
+  });
+
+  it("adds a camera scan by exact barcode and respects stock and unknown items", async () => {
+    await openPage();
+    fireEvent.click(screen.getByRole("button", { name: "مسح صنف بالكاميرا" }));
+    expect(within(screen.getByLabelText("أصناف البيع")).getByText("علبة حليب")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "مسح صنف غير متوفر" }));
+    expect(fixtures.errors).toHaveBeenCalledWith("غير متوفر في المخزن المحدد: سكر");
+    fireEvent.click(screen.getByRole("button", { name: "مسح صنف مجهول" }));
+    expect(fixtures.errors).toHaveBeenCalledWith("الصنف غير موجود");
   });
 
   it("finds an item by code in the product dialog and adds it with Enter", async () => {
