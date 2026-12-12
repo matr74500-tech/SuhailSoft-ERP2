@@ -34,6 +34,23 @@ export function matchesSearch(haystack: (string | null | undefined)[], query: st
   return haystack.some((h) => h && normalizeArabic(h).includes(q));
 }
 
+/** Normalize product fields once and reuse them across successive searches. */
+export function indexSearchFields<T>(
+  items: readonly T[],
+  fields: (item: T) => readonly (string | null | undefined)[],
+): Array<{ item: T; fields: string[] }> {
+  return items.map((item) => ({
+    item,
+    fields: fields(item)
+      .filter((field): field is string => Boolean(field))
+      .map(normalizeArabic),
+  }));
+}
+
+export function matchesIndexedFields(fields: readonly string[], normalizedQuery: string): boolean {
+  return !normalizedQuery || fields.some((field) => field.includes(normalizedQuery));
+}
+
 export type SearchScore = {
   score: number;
   matchType: "exact" | "prefix" | "word-start" | "contains";

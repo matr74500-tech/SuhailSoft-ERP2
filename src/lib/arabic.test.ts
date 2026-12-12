@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { loginIdentifierToEmail, matchesSearch, normalizeArabic, usernameToEmail } from "./arabic";
+import {
+  indexSearchFields,
+  matchesIndexedFields,
+  loginIdentifierToEmail,
+  matchesSearch,
+  normalizeArabic,
+  usernameToEmail,
+} from "./arabic";
 
 describe("arabic search", () => {
   it("treats أ إ آ ا as the same letter", () => {
@@ -38,4 +45,20 @@ describe("matchesSearch", () => {
     expect(matchesSearch(["آلة"], "اله")).toBe(true);
     expect(matchesSearch(["قلم"], "ي")).toBe(false);
   });
+});
+
+it("preserves Arabic and barcode matching across a 10,000-product index", () => {
+  const products = Array.from({ length: 10000 }, (_, i) => ({
+    name: i === 9999 ? "عُلْبة حليب" : `صنف ${i}`,
+    barcode: i === 9999 ? "000099999" : null,
+    code: `T${i}`,
+  }));
+  const index = indexSearchFields(products, (p) => [p.name, p.barcode, p.code, undefined]);
+  for (const query of ["", "علبه حليب", "000099999", "T9999", "غير موجود"]) {
+    expect(
+      index
+        .filter(({ fields }) => matchesIndexedFields(fields, normalizeArabic(query)))
+        .map(({ item }) => item),
+    ).toEqual(products.filter((p) => matchesSearch([p.name, p.barcode, p.code, undefined], query)));
+  }
 });

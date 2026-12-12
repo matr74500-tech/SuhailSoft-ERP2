@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useEffectEvent } from "react";
+import { readInvoicePages } from "@/lib/report-invoice-pages";
+import { useState, useEffect, useMemo, useEffectEvent, useRef } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Search,
@@ -196,6 +197,8 @@ function SalesReportsPage() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [customers, setCustomers] = useState<Pick<Customer, "id" | "name">[]>([]);
   const [loading, setLoading] = useState(false);
+  const [reportError, setReportError] = useState("");
+  const reportRequest = useRef<AbortController | null>(null);
   const [data, setData] = useState<ReportRow[]>([]);
   const [summary, setSummary] = useState({
     totalInvoices: 0,
@@ -223,23 +226,34 @@ function SalesReportsPage() {
   }, []);
 
   async function runReport() {
+    reportRequest.current?.abort();
+    const request = new AbortController();
+    reportRequest.current = request;
     setLoading(true);
+    setReportError("");
     try {
-      let query = supabase
-        .from("sales_invoices")
-        .select("*, sales_items(*)")
-        .gte("invoice_date", dateFrom)
-        .lte("invoice_date", dateTo)
-        .eq("status", "posted");
+      const invoices = await readInvoicePages((from, to) => {
+        let query = supabase
+          .from("sales_invoices")
+          .select(
+            "id, number, invoice_date, created_at, customer_id, customer_name, sales_rep_id, warehouse_id, subtotal_yer, discount_yer, tax_yer, total_yer, sales_items(product_id, quantity, total_yer, unit_price_yer)",
+            from === 0 ? { count: "exact" } : undefined,
+          )
+          .gte("invoice_date", dateFrom)
+          .lte("invoice_date", dateTo)
+          .eq("status", "posted");
 
-      if (selectedRep) query = query.eq("sales_rep_id", selectedRep);
-      if (selectedWarehouse) query = query.eq("warehouse_id", selectedWarehouse);
-      if (selectedCustomer) query = query.eq("customer_id", selectedCustomer);
+        if (selectedRep) query = query.eq("sales_rep_id", selectedRep);
+        if (selectedWarehouse) query = query.eq("warehouse_id", selectedWarehouse);
+        if (selectedCustomer) query = query.eq("customer_id", selectedCustomer);
 
-      const { data: invoices, error } = await query
-        .order("invoice_date", { ascending: false })
-        .limit(5000);
-      if (error) throw error;
+        return query
+          .order("invoice_date", { ascending: false })
+          .order("id")
+          .range(from, to)
+          .abortSignal(request.signal);
+      });
+      if (request.signal.aborted) return;
 
       let result: ReportRow[] = [];
       const totals = { invoices: 0, qty: 0, sales: 0, discount: 0, tax: 0, net: 0 };
@@ -371,12 +385,12 @@ function SalesReportsPage() {
         result = Array.from(whMap.values()).sort((a, b) => b.sales - a.sales);
       } else if (reportType === "by_category") {
         const catMap = new Map<string, CategoryRow>();
+        const categoryByProduct = new Map(
+          products.map((product) => [product.id, product.category_id]),
+        );
         for (const inv of invoices || []) {
           for (const item of inv.sales_items || []) {
-            const cat =
-              categoryName(
-                products.find((product) => product.id === item.product_id)?.category_id ?? null,
-              ) || "غير مصنف";
+            const cat = categoryName(categoryByProduct.get(item.product_id) ?? null) || "غير مصنف";
             if (!catMap.has(cat)) catMap.set(cat, { category: cat, qty: 0, sales: 0 });
             const c = catMap.get(cat)!;
             c.qty += item.quantity;
@@ -399,6 +413,7 @@ function SalesReportsPage() {
         }));
       }
 
+      if (request.signal.aborted) return;
       setData(result);
       setSummary({
         totalInvoices: totals.invoices || invoices?.length || 0,
@@ -413,28 +428,25 @@ function SalesReportsPage() {
         topRep: result[0]?.name || "",
       });
     } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      if (!request.signal.aborted) {
+        setData([]);
+        setReportError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }
 
   const runReportEvent = useEffectEvent(runReport);
   useEffect(() => {
     runReportEvent();
-  }, [
-    runReportEvent,
-    reportType,
-    dateFrom,
-    dateTo,
-    selectedRep,
-    selectedWarehouse,
-    selectedCustomer,
-  ]);
+    return () => reportRequest.current?.abort();
+  }, [reportType, dateFrom, dateTo, selectedRep, selectedWarehouse, selectedCustomer]);
 
   const config = REPORT_TYPES.find((r) => r.value === reportType) || REPORT_TYPES[0];
 
   function printReport() {
+    if (loading || reportError) return;
     const win = window.open("", "_blank", "width=1000,height=800");
     if (!win) return;
     let columns = "";
@@ -547,7 +559,7 @@ function SalesReportsPage() {
             <Button variant="outline" onClick={runReport} disabled={loading}>
               <Loader2 className={cn("h-4 w-4 mr-1", loading && "animate-spin")} /> تحديث
             </Button>
-            <Button variant="outline" onClick={printReport}>
+            <Button variant="outline" onClick={printReport} disabled={loading || !!reportError}>
               <FileText className="h-4 w-4 mr-1" /> طباعة
             </Button>
             <Button
@@ -652,7 +664,13 @@ function SalesReportsPage() {
           </Card>
 
           {/* Summary Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4 mb-4">
+          <div
+            className={
+              loading || reportError
+                ? "hidden"
+                : "grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4 mb-4"
+            }
+          >
             <Card>
               <CardContent className="p-4">
                 <div className="flex items-center justify-between">
@@ -754,6 +772,10 @@ function SalesReportsPage() {
                   <div className="flex justify-center py-12">
                     <Loader2 className="h-10 w-10 animate-spin" />
                   </div>
+                ) : reportError ? (
+                  <p role="alert" className="p-4 text-destructive">
+                    {reportError}
+                  </p>
                 ) : data.length === 0 ? (
                   <div className="text-center py-12 text-muted-foreground">
                     لا توجد بيانات للعرض

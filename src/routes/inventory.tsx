@@ -21,8 +21,10 @@ import { BarcodeScanner } from "@/components/BarcodeScanner";
 import { ProductDialog } from "@/components/ProductDialog";
 import { useInventory, type Product } from "@/hooks/use-inventory";
 import { useAuth } from "@/lib/use-auth";
-import { matchesSearch } from "@/lib/arabic";
+import { indexSearchFields, matchesIndexedFields, normalizeArabic } from "@/lib/arabic";
 import { PRICE_TIERS, findByCode, num, readSheet, str, writeSheet } from "@/lib/inventory-utils";
+import { writeInventoryImport, type ImportProgress } from "@/lib/inventory-import";
+import type { TablesInsert } from "@/integrations/supabase/types";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
@@ -66,7 +68,10 @@ export const Route = createFileRoute("/inventory")({
   component: InventoryPage,
 });
 
+const PAGE_SIZE = 50;
 const ALL = "__all";
+const hasMissingData = (p: Product) =>
+  !p.barcode || !p.cost || !p.price || !p.category_id || !p.supplier;
 
 function InventoryPage() {
   const inv = useInventory();
@@ -74,6 +79,7 @@ function InventoryPage() {
   const { canAction, canField, canPage } = useAuth();
   const search = Route.useSearch();
   const [q, setQ] = useState(search.q ?? "");
+  const [page, setPage] = useState(1);
   const [cat, setCat] = useState(ALL);
   const [wh, setWh] = useState(ALL);
   const [missingOnly, setMissingOnly] = useState(false);
@@ -83,37 +89,53 @@ function InventoryPage() {
     barcode?: string;
   }>({ open: false });
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
+  const [importError, setImportError] = useState("");
+  const importBusy = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const missingCount = products.filter(
-    (p) => !p.barcode || !p.cost || !p.price || !p.category_id || !p.supplier,
-  ).length;
+  const missingCount = useMemo(() => products.filter(hasMissingData).length, [products]);
 
-  const hasMissingData = (p: Product) =>
-    !p.barcode || !p.cost || !p.price || !p.category_id || !p.supplier;
-
-  const filtered = useMemo(
+  const searchIndex = useMemo(
     () =>
-      products.filter(
-        (p) =>
+      indexSearchFields(products, (p) => [
+        p.name,
+        p.barcode,
+        p.custom_barcode,
+        p.code,
+        p.model_no,
+        p.description,
+      ]),
+    [products],
+  );
+  const filtered = useMemo(() => {
+    const query = normalizeArabic(q);
+    return searchIndex
+      .filter(
+        ({ item: p, fields }) =>
           (!missingOnly || hasMissingData(p)) &&
           (cat === ALL || p.category_id === cat) &&
           (wh === ALL || qty(p.id, wh) > 0 || p.warehouse_id === wh) &&
-          matchesSearch(
-            [p.name, p.barcode, p.custom_barcode, p.code, p.model_no, p.description],
-            q,
-          ),
-      ),
-    [products, q, cat, wh, missingOnly, qty],
-  );
+          matchesIndexedFields(fields, query),
+      )
+      .map(({ item }) => item);
+  }, [searchIndex, q, cat, wh, missingOnly, qty]);
 
-  const lowCount = filtered.filter(
-    (p) => Number(p.reorder_level) > 0 && qty(p.id) <= Number(p.reorder_level),
-  ).length;
+  const lowCount = useMemo(
+    () =>
+      filtered.filter((p) => Number(p.reorder_level) > 0 && qty(p.id) <= Number(p.reorder_level))
+        .length,
+    [filtered, qty],
+  );
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const offset = (currentPage - 1) * PAGE_SIZE;
+  const visibleProducts = filtered.slice(offset, offset + PAGE_SIZE);
 
   const onScan = useCallback(
     (code: string) => {
       setQ(code);
+      setPage(1);
       const found = findByCode(products, code);
       if (!found) {
         if (canAction("inventory.create")) setDialog({ open: true, barcode: code });
@@ -171,15 +193,19 @@ function InventoryPage() {
   }
 
   async function importExcel(file?: File) {
-    if (!file) return;
+    if (!file || importBusy.current) return;
+    importBusy.current = true;
     setImporting(true);
+    setImportProgress(null);
+    setImportError("");
     try {
       const rows = await readSheet(file);
-      let added = 0,
-        updated = 0;
-      for (const r of rows) {
+      const barcodeIndex = new Map(products.filter((p) => p.barcode).map((p) => [p.barcode, p]));
+      const codeIndex = new Map(products.map((p) => [p.code, p]));
+      const seenBarcodes = new Set<string>();
+      const prepared = rows.flatMap((r, index) => {
         const name = str(r["الاسم"]);
-        if (!name) continue;
+        if (!name) return [];
         const catName = str(r["الفئة"]);
         const row = {
           name,
@@ -195,11 +221,22 @@ function InventoryPage() {
           supplier: str(r["المورد"]) || null,
           ...Object.fromEntries(PRICE_TIERS.map((t) => [t.key, num(r[t.label])])),
         };
-        const existing = products.find(
-          (p) =>
-            (row.barcode && p.barcode === row.barcode) ||
-            (str(r["الكود"]) && p.code === str(r["الكود"])),
-        );
+        if (row.barcode) {
+          if (seenBarcodes.has(row.barcode))
+            throw new Error(
+              `الباركود ${row.barcode} مكرر في الملف. صحح الصف ${index + 2} قبل الاستيراد.`,
+            );
+          seenBarcodes.add(row.barcode);
+        }
+        const byBarcode = row.barcode ? barcodeIndex.get(row.barcode) : undefined;
+        const code = str(r["الكود"]);
+        const byCode = code ? codeIndex.get(code) : undefined;
+        const existing =
+          byBarcode && byCode
+            ? products.indexOf(byBarcode) < products.indexOf(byCode)
+              ? byBarcode
+              : byCode
+            : (byBarcode ?? byCode);
         const allowedRow = Object.fromEntries(
           Object.entries(row).filter(
             ([k]) =>
@@ -208,27 +245,52 @@ function InventoryPage() {
                 canAction("prices.update")),
           ),
         );
-        const { error } = existing
-          ? await supabase
-              .from("products")
-              .update(allowedRow as Partial<typeof row>)
-              .eq("id", existing.id)
-          : await supabase.from("products").insert(allowedRow as typeof row);
-        if (error) toast.error(`${name}: ${error.message}`);
-        else if (existing) updated++;
-        else added++;
-      }
+        if (!existing && !allowedRow["name"])
+          throw new Error("لا تملك صلاحية استيراد أسماء الأصناف.");
+        return [
+          {
+            rowNumber: index + 2,
+            productId: existing?.id,
+            values: allowedRow as TablesInsert<"products">,
+          },
+        ];
+      });
+      if (!prepared.length)
+        throw new Error("لم يُعثر على أصناف. تحقق من وجود عمود الاسم في الورقة الأولى.");
+      const { added, updated } = await writeInventoryImport(prepared, {
+        insert: (batch, signal) => supabase.from("products").insert(batch).abortSignal(signal),
+        update: (id, values, signal) =>
+          supabase
+            .from("products")
+            .update(values, { count: "exact" })
+            .eq("id", id)
+            .abortSignal(signal),
+        onProgress: setImportProgress,
+      });
       toast.success(`تمت إضافة ${added} وتحديث ${updated} صنف`);
-    } catch {
-      toast.error("تعذر قراءة الملف");
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : "تعذّر استيراد الملف.");
+    } finally {
+      importBusy.current = false;
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
-    setImporting(false);
-    if (fileRef.current) fileRef.current.value = "";
   }
 
   return (
     <AppShell title="الأصناف والمخزون">
       <div className="space-y-5">
+        {importError && (
+          <p role="alert" className="text-sm text-destructive">
+            {importError}
+          </p>
+        )}
+        {importProgress && !importError && (
+          <p role="status" className="text-sm text-muted-foreground">
+            الاستيراد: إضافة {importProgress.added} وتحديث {importProgress.updated} من{" "}
+            {importProgress.total} صنف
+          </p>
+        )}
         {/* Header with search and actions */}
         <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
           <div className="flex flex-col lg:flex-row gap-3 w-full lg:w-auto">
@@ -238,7 +300,10 @@ function InventoryPage() {
                 className="pr-10 h-11 bg-card"
                 placeholder="ابحث بالاسم أو الكود أو الباركود…"
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setPage(1);
+                }}
               />
             </div>
             <BarcodeScanner onDetected={onScan} />
@@ -256,17 +321,20 @@ function InventoryPage() {
                   type="file"
                   accept=".xlsx,.xls,.csv"
                   className="hidden"
+                  disabled={importing || loading}
                   onChange={(e) => importExcel(e.target.files?.[0])}
                 />
                 <Button
                   variant="outline"
                   onClick={() => fileRef.current?.click()}
-                  disabled={importing}
+                  disabled={importing || loading}
                 >
                   {importing ? (
                     <>
                       <Loader2 className="mr-2 size-4 animate-spin" />
-                      جاري الاستيراد…
+                      {importProgress
+                        ? `${importProgress.added + importProgress.updated} / ${importProgress.total}`
+                        : "جاري قراءة الملف…"}
                     </>
                   ) : (
                     <>
@@ -301,7 +369,13 @@ function InventoryPage() {
 
         {/* Filters */}
         <div className="flex flex-wrap items-center gap-3 border-b border-border pb-3">
-          <Select value={cat} onValueChange={setCat}>
+          <Select
+            value={cat}
+            onValueChange={(value) => {
+              setCat(value);
+              setPage(1);
+            }}
+          >
             <SelectTrigger className="w-full sm:w-48 bg-card border-input">
               <SelectValue placeholder="كل الفئات" />
             </SelectTrigger>
@@ -314,7 +388,13 @@ function InventoryPage() {
               ))}
             </SelectContent>
           </Select>
-          <Select value={wh} onValueChange={setWh}>
+          <Select
+            value={wh}
+            onValueChange={(value) => {
+              setWh(value);
+              setPage(1);
+            }}
+          >
             <SelectTrigger className="w-full sm:w-48 bg-card border-input">
               <SelectValue placeholder="كل المستودعات" />
             </SelectTrigger>
@@ -338,7 +418,10 @@ function InventoryPage() {
             <Button
               variant={missingOnly ? "default" : "outline"}
               size="sm"
-              onClick={() => setMissingOnly(!missingOnly)}
+              onClick={() => {
+                setMissingOnly(!missingOnly);
+                setPage(1);
+              }}
               className="flex items-center gap-1 px-3 py-2 text-sm border-amber-200 bg-amber-50/50 text-amber-800 hover:bg-amber-100"
             >
               <AlertTriangle className="size-4" />
@@ -393,7 +476,7 @@ function InventoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filtered.map((p) => {
+                {visibleProducts.map((p) => {
                   const total = qty(p.id);
                   const low = Number(p.reorder_level) > 0 && total <= Number(p.reorder_level);
                   return (
@@ -524,6 +607,32 @@ function InventoryPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {!loading && pageCount > 1 && (
+          <nav
+            aria-label="صفحات الأصناف"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span className="text-sm text-muted-foreground">
+              عرض {offset + 1}–{offset + visibleProducts.length} من {filtered.length} صنف
+            </span>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                onClick={() => setPage(currentPage - 1)}
+                disabled={currentPage === 1}
+              >
+                السابق
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => setPage(currentPage + 1)}
+                disabled={currentPage === pageCount}
+              >
+                التالي
+              </Button>
+            </div>
+          </nav>
         )}
         <p className="mt-3 text-xs text-muted-foreground">
           أعمدة ملف الاستيراد: الاسم، الكود، الباركود، الوصف، الموديل، الفئة، الرف، الوحدة، الوحدة

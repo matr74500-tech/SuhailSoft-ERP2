@@ -78,7 +78,13 @@ import {
 } from "@/components/ui/table";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatCurrency, formatNumber, matchesSearch } from "@/lib/arabic";
+import {
+  formatCurrency,
+  formatNumber,
+  indexSearchFields,
+  matchesIndexedFields,
+  normalizeArabic,
+} from "@/lib/arabic";
 
 export const Route = createFileRoute("/sales/quick")({
   head: () => ({
@@ -194,16 +200,22 @@ export function QuickSalePage() {
     setProducts(inventoryProducts);
   }, [inventoryProducts]);
 
-  const matchingProducts = useMemo(
+  const productSearchIndex = useMemo(
     () =>
-      products.filter((product) =>
-        matchesSearch(
-          [product.name, product.code, product.barcode, product.custom_barcode],
-          searchQuery,
-        ),
-      ),
-    [products, searchQuery],
+      indexSearchFields(products, (product) => [
+        product.name,
+        product.code,
+        product.barcode,
+        product.custom_barcode,
+      ]),
+    [products],
   );
+  const matchingProducts = useMemo(() => {
+    const query = normalizeArabic(searchQuery);
+    return productSearchIndex
+      .filter(({ fields }) => matchesIndexedFields(fields, query))
+      .map(({ item }) => item);
+  }, [productSearchIndex, searchQuery]);
 
   useEffect(() => {
     Promise.all([
