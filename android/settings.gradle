@@ -7,7 +7,6 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
@@ -17,8 +16,5 @@ dependencyResolutionManagement {
 rootProject.name = "smartinventoryerp"
 include ":app"
 
-def nodeModulesDir = new File("$rootDir/../node_modules")
-if (nodeModulesDir.exists()) {
-    include(":capacitor-android")
-    project(":capacitor-android").projectDir = new File(nodeModulesDir, "@capacitor/android/capacitor-android")
-}
+include(":capacitor-android")
+project(":capacitor-android").projectDir = new File(rootDir, "../node_modules/@capacitor/android/capacitor")

@@ -34,3 +34,13 @@ dist-ssr
 .env
 .agents/
 skills-lock.json
+
+# Android SDK and Capacitor generated output
+android/.gradle/
+android/**/build/
+android/local.properties
+android/app/src/main/assets/
+android/app/src/main/res/xml/config.xml
+android/app/capacitor.build.gradle
+android/capacitor.settings.gradle
+android/capacitor-cordova-android-plugins/

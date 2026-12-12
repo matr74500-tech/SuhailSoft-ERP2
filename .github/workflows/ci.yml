@@ -88,22 +88,17 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
       - name: Install Dependencies
         run: bun install --frozen-lockfile
-      - name: Build Web Assets
-        run: bun run build
-      - name: Verify Build Output
-        run: |
-          ls -la .vercel/output/static
-          test -f .vercel/output/static/favicon.ico || (echo "built static assets not found!" && exit 1)
-      - name: Prepare Capacitor Android
-        run: |
-          npx cap add android
-          npx cap sync android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Build Debug APK
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+        env:
+          ERP_ANDROID_URL: ${{ vars.ERP_ANDROID_URL }}
+        run: bun run build:apk
       - name: Upload APK Artifact
+        if: vars.ERP_ANDROID_URL != ''
         uses: actions/upload-artifact@v4
         with:
           name: app-debug

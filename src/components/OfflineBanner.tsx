@@ -1,11 +1,7 @@
 import { useOfflineSync } from "@/lib/offline/useOfflineSync";
-import {
-  clearRpcConflict,
-  markRpcManual,
-  removeRpc,
-  type QueuedRpc,
-} from "@/lib/offline/rpc-queue";
+import { markRpcManual, removeRpc, type QueuedRpc } from "@/lib/offline/rpc-queue";
 import { syncQueuedRpc } from "@/lib/offline/rpc-sync";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 
 function fmt(value: unknown): string {
@@ -53,13 +49,18 @@ function ConflictCard({ item, refresh }: { item: QueuedRpc; refresh: () => Promi
           size="sm"
           onClick={() =>
             void (async () => {
-              await clearRpcConflict(item.id);
-              await syncQueuedRpc({ forceIds: [item.id] });
-              void refresh();
+              try {
+                const result = await syncQueuedRpc({ forceIds: [item.id], onlyIds: [item.id] });
+                if (result.errors[0]) toast.error(result.errors[0]);
+              } catch {
+                toast.error("تعذر مزامنة التعديل؛ بقي محفوظاً للمحاولة مرة أخرى.");
+              } finally {
+                void refresh();
+              }
             })()
           }
         >
-          اعتماد تعديدي
+          اعتماد تعديلي
         </Button>
         <Button
           size="sm"
@@ -83,7 +84,7 @@ function ConflictCard({ item, refresh }: { item: QueuedRpc; refresh: () => Promi
             })()
           }
         >
-          تعديد يدويًا
+          تعديل يدويًا
         </Button>
       </div>
     </div>
@@ -108,15 +109,17 @@ export function OfflineBanner() {
         zIndex: 50,
       }}
     >
-      {!online
-        ? `أنت الآن دون اتصال؛ العمليات المحفوظة محليًا: ${pendingCount} — ستتم مزامنتها عند عودة الإنترنت.`
-        : pendingCount > 0
-          ? syncError
-            ? `تعذرت مزامنة الكميات؛ يمكن الإعادة تلقائيًا (${pendingCount} عملية). ${syncError}`
-            : `جارٍ محاولة إعادة المزامنة: ${pendingCount} عملية بانتظار التنفيذ`
-          : syncError
-            ? `تعذرت مزامنة بعض العمليات. ${syncError}`
-            : "جميع العمليات تمت مزامنتها"}
+      <div role="status">
+        {!online
+          ? `أنت الآن دون اتصال؛ العمليات المحفوظة محليًا: ${pendingCount} — ستُحاول المزامنة عند عودة الاتصال.`
+          : pendingCount > 0
+            ? syncError
+              ? `تعذرت مزامنة بعض العمليات (${pendingCount} عملية). ${syncError}`
+              : `جارٍ محاولة إعادة المزامنة: ${pendingCount} عملية بانتظار التنفيذ`
+            : syncError
+              ? `تعذرت مزامنة بعض العمليات. ${syncError}`
+              : "جميع العمليات تمت مزامنتها"}
+      </div>
       {hasConflicts && (
         <div className="mt-2 flex flex-col items-center gap-2 text-sm">
           <div className="font-semibold">وجود تعارض أحدث بين تعديلك وتعديلات الآخرين — اختر:</div>

@@ -5,6 +5,7 @@ import {
   getRpcQueue,
   recordRpcFailure,
   removeRpc,
+  rpcShouldAutoRetry,
   setRpcConflict,
   type ConflictInfo,
   type QueuedRpc,
@@ -80,37 +81,55 @@ async function detectCatalogSettingConflict(item: QueuedRpc): Promise<ConflictIn
   return buildConflictInfo(item, data);
 }
 
-export async function syncQueuedRpc(options?: { forceIds?: string[] }): Promise<{
+type SyncOptions = { forceIds?: string[]; onlyIds?: string[]; retryIds?: string[] };
+let pendingSync: Promise<unknown> = Promise.resolve();
+
+export function syncQueuedRpc(options?: SyncOptions) {
+  const run = () => runQueuedRpc(options);
+  // Lock across tabs where supported; serialize within the tab on older browsers.
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request("suhailsoft-rpc-sync", run);
+  }
+  const result = pendingSync.then(run);
+  pendingSync = result.catch(() => {});
+  return result;
+}
+
+async function runQueuedRpc(options?: SyncOptions): Promise<{
   synced: number;
   remaining: number;
   errors: string[];
-  failedIds: string[];
+  failures: { id: string; message: string }[];
 }> {
   const queue = await getRpcQueue();
   const { data: authData } = await supabase.auth.getSession();
   const allowedRpcNames = await getAllowedRpcNames();
   let synced = 0;
   const errors: string[] = [];
-  const failedIds: string[] = [];
+  const failures: { id: string; message: string }[] = [];
   const force = new Set(options?.forceIds ?? []);
+  const only = options?.onlyIds ? new Set(options.onlyIds) : null;
+  const retry = new Set(options?.retryIds ?? []);
   const fail = async (id: string, message: string) => {
     errors.push(message);
-    failedIds.push(id);
+    failures.push({ id, message });
     await recordRpcFailure(id);
   };
   for (const item of queue) {
+    if (only && !only.has(item.id)) continue;
     if (item.status === "manual") continue;
-    if (!allowedRpcNames.has(item.name)) {
-      errors.push(`RPC محظور على طابور الأوفلاين: ${item.name}`);
-      await recordRpcFailure(item.id);
-      continue;
-    }
+    if (item.conflict && !force.has(item.id)) continue;
+    if (!force.has(item.id) && !retry.has(item.id) && !rpcShouldAutoRetry(item.attempts)) continue;
     if (!authData.session) {
       errors.push("سجّل الدخول بالحساب نفسه لمزامنة العمليات المحفوظة");
       break;
     }
     if (item.ownerId && item.ownerId !== authData.session.user.id) {
       errors.push("هناك عمليات محفوظة بحساب مستخدم آخر؛ افتح الحساب الذي أنشأها لمزامنتها");
+      continue;
+    }
+    if (!allowedRpcNames.has(item.name)) {
+      await fail(item.id, `العملية غير مسموحة للمزامنة: ${item.name}`);
       continue;
     }
     try {
@@ -176,5 +195,10 @@ export async function syncQueuedRpc(options?: { forceIds?: string[] }): Promise<
       );
     }
   }
-  return { synced, remaining: (await getRpcQueue()).length, errors, failedIds };
+  return {
+    synced,
+    remaining: (await getRpcQueue()).length,
+    errors,
+    failures,
+  };
 }

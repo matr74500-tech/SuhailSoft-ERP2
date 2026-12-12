@@ -242,23 +242,24 @@ export async function removeRpc(id: string): Promise<void> {
 
 /** زيادة عداد المحاولات لعملية فاشلة (يُستخدم لسياسة التراجع التدريجي). */
 export async function recordRpcFailure(id: string): Promise<void> {
-  const { data: current } = await supabase
-    .from("offline_rpc_failures" as never)
-    .select("attempts")
-    .eq("operation_id", id)
-    .single();
-  const attempts = Math.max(
-    0,
-    (((current as Record<string, unknown> | null)?.["attempts"] as number | undefined) ?? 0) + 1,
-  );
-  await supabase
-    .from("offline_rpc_failures" as never)
-    .upsert({ operation_id: id, attempts, last_attempted_at: new Date().toISOString() } as never, {
-      onConflict: "operation_id",
-    });
-  const queue = await getRpcQueue();
-  const item = queue.find((entry) => entry.id === id);
-  if (item) await persistRpcItem({ ...item, attempts: Math.max(item.attempts, attempts) });
+  const item = (await getRpcQueue()).find((entry) => entry.id === id);
+  if (!item) return;
+
+  // The queue must advance its retry counter even while the server is unreachable.
+  const attempts = (item.attempts ?? 0) + 1;
+  await persistRpcItem({ ...item, attempts });
+  try {
+    await supabase
+      .from("offline_rpc_failures" as never)
+      .upsert(
+        { operation_id: id, attempts, last_attempted_at: new Date().toISOString() } as never,
+        {
+          onConflict: "operation_id",
+        },
+      );
+  } catch {
+    // Remote failure tracking is best effort; the local queue is authoritative.
+  }
 }
 
 /** حفظ حالة تعارض: السجل على الخادم أحدث من التعديل المحلي — توقف عن الاستبدال الصامت واحتفظ بالعملية في الطابور. */

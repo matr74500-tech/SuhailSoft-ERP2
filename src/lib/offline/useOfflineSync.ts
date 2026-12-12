@@ -5,8 +5,11 @@ import { getRpcQueue, rpcBackoffDelayMs, rpcShouldAutoRetry, type QueuedRpc } fr
 import { syncQueuedRpc } from "./rpc-sync";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { useAuth } from "@/lib/use-auth";
 
 export function useOfflineSync() {
+  const { session } = useAuth();
+  const userId = session?.user.id;
   const [online, setOnline] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [syncError, setSyncError] = useState("");
@@ -21,7 +24,7 @@ export function useOfflineSync() {
     let queue: QueuedRpc[] = [];
     let legacyCount = 0;
     try {
-      queue = await getRpcQueue();
+      queue = userId ? (await getRpcQueue()).filter((item) => item.ownerId === userId) : [];
       legacyCount = getQueue().length;
     } catch (error) {
       // A corrupted local queue must never break the app shell.
@@ -30,7 +33,7 @@ export function useOfflineSync() {
     setPendingCount(legacyCount + queue.length);
     setConflicts(queue.filter((item) => item.conflict));
     setManuals(queue.filter((item) => item.status === "manual"));
-  }, []);
+  }, [userId]);
 
   function showErrorOnce(key: string, message: string) {
     if (toastedFailures.current.has(key)) return;
@@ -60,12 +63,11 @@ export function useOfflineSync() {
           `تمت مزامنة ${res.synced} من البيانات المعلقة؛ بقي ${res.remaining}. ${res.errors[0]}`,
         );
       }
-      rpcRes.failedIds.forEach((id, index) =>
-        showErrorOnce(`rpc:${id}`, `تعذرت مزامنة بعض العمليات: ${rpcRes.errors[index]}`),
+      rpcRes.failures.forEach(({ id, message }) =>
+        showErrorOnce(`rpc:${id}`, `تعذرت مزامنة بعض العمليات: ${message}`),
       );
       clearFailures((await getRpcQueue()).map((item) => item.id));
       setSyncError(rpcRes.errors[0] ?? ("errors" in res ? (res.errors[0] ?? "") : ""));
-      setPendingCount(getQueue().length + rpcRes.remaining);
       await update();
     };
     window.addEventListener("offline", update);
@@ -76,30 +78,36 @@ export function useOfflineSync() {
       const { data: authData } = await supabase.auth.getSession();
       if (!authData.session) return;
       const queue = getQueue();
-      const rpcQueue = await getRpcQueue();
+      const rpcQueue = (await getRpcQueue()).filter(
+        (item) => item.ownerId === authData.session?.user.id,
+      );
       if (queue.length === 0 && rpcQueue.length === 0) return;
       const now = Date.now();
       // توقف المحاولة التلقائية بعد الحد الأقصى من الفشل، وانتظر backoff تدريجي بناءً على attempts
       const dueRpc = rpcQueue.filter((item) => {
-        if (!rpcShouldAutoRetry(item.attempts)) return false;
+        if (item.conflict || item.status === "manual" || !rpcShouldAutoRetry(item.attempts))
+          return false;
         const last = lastAttemptedAt.current.get(item.id) ?? item.createdAt;
         return now - last >= rpcBackoffDelayMs(item.attempts);
       });
-      for (const item of rpcQueue) lastAttemptedAt.current.set(item.id, now);
+      for (const item of dueRpc) lastAttemptedAt.current.set(item.id, now);
       const rpcRes =
         dueRpc.length > 0
-          ? await syncQueuedRpc()
-          : {
-              synced: 0,
-              remaining: rpcQueue.length,
-              errors: [] as string[],
-              failedIds: [] as string[],
-            };
-      rpcRes.failedIds.forEach((id, index) =>
-        showErrorOnce(`rpc:${id}`, `تعذرت مزامنة بعض العمليات: ${rpcRes.errors[index]}`),
+          ? await syncQueuedRpc({ onlyIds: dueRpc.map((item) => item.id) })
+          : { remaining: rpcQueue.length, errors: [], failures: [] };
+      rpcRes.failures.forEach(({ id, message }) =>
+        showErrorOnce(`rpc:${id}`, `تعذرت مزامنة بعض العمليات: ${message}`),
       );
       const remainingIds = (await getRpcQueue()).map((item) => item.id);
       clearFailures(remainingIds);
+      if (remainingIds.length === 0) lastAttemptedAt.current.clear();
+      else {
+        const pendingIds = new Set(remainingIds);
+        for (const id of lastAttemptedAt.current.keys()) {
+          if (!pendingIds.has(id)) lastAttemptedAt.current.delete(id);
+        }
+      }
+      let mainError = "";
       if (queue.length > 0) {
         const res = await syncPending();
         if ("errors" in res && res.errors.length > 0) {
@@ -107,11 +115,14 @@ export function useOfflineSync() {
             `main:${res.errors[0]}`,
             `تعذرت مزامنة بعض البيانات المعلقة: ${res.errors[0]}`,
           );
-          setSyncError(res.errors[0] ?? "");
+          mainError = res.errors[0] ?? "";
         }
       }
-      if (rpcRes.errors.length > 0) setSyncError(rpcRes.errors[0] ?? "");
-      setPendingCount(getQueue().length + rpcRes.remaining);
+      if (dueRpc.length > 0 || queue.length > 0) {
+        setSyncError(
+          (previous) => rpcRes.errors[0] ?? (mainError || (dueRpc.length ? "" : previous)),
+        );
+      }
       await update();
     }, 10000);
     return () => {

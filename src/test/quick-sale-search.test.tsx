@@ -249,16 +249,22 @@ describe("quick sale checkout", () => {
     expect(screen.getByRole("checkbox", { name: "إضافة ضريبة اختيارية" })).not.toBeChecked();
   });
 
-  it("does not offer an unposted queued invoice for sharing", async () => {
+  it("shows a queued invoice without printing or offering it for sharing", async () => {
     fixtures.post.mockResolvedValue("queued");
     await openPage();
     fireEvent.click(
       within(screen.getByLabelText("نتائج بحث الأصناف")).getByRole("button", { name: /أرز/ }),
     );
     fireEvent.click(screen.getByRole("button", { name: "المبلغ كاملًا" }));
-    fireEvent.click(screen.getByRole("button", { name: "ترحيل الفاتورة بدون طباعة" }));
-    await waitFor(() => expect(fixtures.post).toHaveBeenCalled());
-    expect(screen.getByRole("button", { name: "مشاركة الفاتورة عبر واتساب" })).toBeDisabled();
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+      expect(await screen.findByRole("status")).toHaveTextContent("حُفظت الفاتورة رقم 42 للمزامنة");
+      expect(open).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "مشاركة الفاتورة عبر واتساب" })).toBeDisabled();
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it("retains the cart and explains a failed offline draft", async () => {

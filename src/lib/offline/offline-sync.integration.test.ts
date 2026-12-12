@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  clearRpcConflict,
   enqueueRpc,
   getAllowedRpcNames,
   getRpcQueue,
   removeRpc,
+  recordRpcFailure,
+  RPC_MAX_ATTEMPTS,
 } from "@/lib/offline/rpc-queue";
 import { syncQueuedRpc } from "@/lib/offline/rpc-sync";
 import { wipeInventoryCache } from "@/lib/offline/inventory-cache";
@@ -19,6 +20,7 @@ const allowedRpcNames = new Set([
   "transfer_shelf_stock_offline",
 ]);
 let sessionUserId: string | null = null;
+let telemetryUnavailable = false;
 let serverProduct: Record<string, unknown> | null = null;
 
 vi.mock("@/integrations/supabase/client", () => ({
@@ -44,7 +46,12 @@ vi.mock("@/integrations/supabase/client", () => ({
           }),
         }),
       }),
-      upsert: async () => ({}),
+      upsert: async () => {
+        if (table === "offline_rpc_failures" && telemetryUnavailable) {
+          throw new TypeError("Failed to fetch");
+        }
+        return {};
+      },
     }),
     rpc: async (name: string, args: unknown) => {
       // Products are read through the permission-aware lookup, not the table.
@@ -101,6 +108,7 @@ beforeEach(() => {
   rpcCalls.length = 0;
   serverProduct = null;
   sessionUserId = "user-1";
+  telemetryUnavailable = false;
   vi.unstubAllGlobals();
 });
 
@@ -132,8 +140,8 @@ describe("offline sync integration", () => {
     expect(await getRpcQueue()).toHaveLength(1);
 
     // "Reconnect" — sync while online: applied once
-    const res = await syncQueuedRpc();
-    expect(res.synced).toBe(1);
+    const [res, concurrent] = await Promise.all([syncQueuedRpc(), syncQueuedRpc()]);
+    expect(res.synced + concurrent.synced).toBe(1);
     expect(rpcCalls.filter((c) => c.name === "post_sale_offline")).toHaveLength(1);
     // Applied and removed from the queue
     expect(await getRpcQueue()).toHaveLength(0);
@@ -142,6 +150,25 @@ describe("offline sync integration", () => {
     const res2 = await syncQueuedRpc();
     expect(rpcCalls.filter((c) => c.name === "post_sale_offline")).toHaveLength(1);
     expect(res2.synced).toBe(0);
+  });
+
+  it("does not retry stopped operations or process a different operation in a selected batch", async () => {
+    for (const id of ["stopped", "due", "not-due"]) {
+      await enqueueRpc({ id, name: "post_sale_offline", args: { _operation_id: id } });
+    }
+    telemetryUnavailable = true;
+    for (let attempt = 0; attempt < RPC_MAX_ATTEMPTS; attempt++) {
+      await recordRpcFailure("stopped");
+    }
+    await syncQueuedRpc({ onlyIds: ["stopped", "due"] });
+    expect(rpcCalls.map(({ args }) => args)).toEqual([{ _operation_id: "due" }]);
+    expect((await getRpcQueue()).map(({ id }) => id).sort()).toEqual(["not-due", "stopped"]);
+    await syncQueuedRpc({ onlyIds: ["stopped"], retryIds: ["stopped"] });
+    expect(rpcCalls.map(({ args }) => args)).toEqual([
+      { _operation_id: "due" },
+      { _operation_id: "stopped" },
+    ]);
+    expect((await getRpcQueue()).map(({ id }) => id)).toEqual(["not-due"]);
   });
 
   it("product price/quantity conflict: server newer → conflict saved, no silent overwrite; accept local → apply; accept server → removed", async () => {
@@ -170,7 +197,8 @@ describe("offline sync integration", () => {
 
     const id = queue[0]!.id;
     // User accepts their local edit → forced apply
-    await clearRpcConflict(id);
+    await syncQueuedRpc();
+    expect(rpcCalls).toHaveLength(0);
     const res2 = await syncQueuedRpc({ forceIds: [id] });
     expect(rpcCalls.filter((c) => c.name === "save_product_offline")).toHaveLength(1);
     expect(res2.synced).toBe(1);

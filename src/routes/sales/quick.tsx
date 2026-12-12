@@ -188,6 +188,7 @@ export function QuickSalePage() {
   const barcodeInputRef = useRef<HTMLInputElement>(null);
   const receivedInputRef = useRef<HTMLInputElement>(null);
   const postingRef = useRef(false);
+  const [pendingInvoice, setPendingInvoice] = useState<string | null>(null);
 
   useEffect(() => {
     setProducts(inventoryProducts);
@@ -432,7 +433,8 @@ export function QuickSalePage() {
       });
       const invoiceNumber = invoice.number;
       const posted = await postSaleDocument(invoice.id);
-      if (posted === "queued") toast.info("لا يوجد اتصال؛ سيُرحَّل البيع عند عودة الاتصال");
+      setPendingInvoice(posted === "queued" ? String(invoiceNumber) : null);
+      if (posted === "queued") toast.info("حُفظت الفاتورة بانتظار الترحيل");
       if (posted === "posted") {
         const text = [
           `فاتورة مبيعات #${invoiceNumber}`,
@@ -470,7 +472,7 @@ export function QuickSalePage() {
         });
       }
 
-      if (printAfterPosting) printReceipt(invoice.id, invoiceNumber);
+      if (printAfterPosting && posted === "posted") printReceipt(invoice.id, invoiceNumber);
       if (posted === "posted") toast.success(`تم البيع السريع #${invoiceNumber}`);
       clearAll(true);
     } catch (e: unknown) {
@@ -677,6 +679,47 @@ export function QuickSalePage() {
                 </Select>
               </div>
               <div className="flex flex-wrap gap-2">
+                <Dialog>
+                  <DialogTrigger asChild>
+                    <Button variant="outline">
+                      <Keyboard /> اختصارات الكاشير
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>اختصارات الكاشير</DialogTitle>
+                      <DialogDescription>
+                        استخدم الاختصارات عندما لا يكون المؤشر داخل حقل كتابة.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+                      <dt>
+                        <kbd dir="ltr">F1</kbd>
+                      </dt>
+                      <dd>اختيار العميل</dd>
+                      <dt>
+                        <kbd dir="ltr">F2</kbd>
+                      </dt>
+                      <dd>البحث عن صنف</dd>
+                      <dt>
+                        <kbd dir="ltr">F3</kbd>
+                      </dt>
+                      <dd>إدخال المبلغ المستلم</dd>
+                      <dt>
+                        <kbd dir="ltr">F4</kbd>
+                      </dt>
+                      <dd>عرض الفواتير المعلقة</dd>
+                      <dt>
+                        <kbd dir="ltr">Ctrl + Enter</kbd>
+                      </dt>
+                      <dd>ترحيل الفاتورة والطباعة</dd>
+                      <dt>
+                        <kbd dir="ltr">*</kbd>
+                      </dt>
+                      <dd>الانتقال إلى حقل الباركود</dd>
+                    </dl>
+                  </DialogContent>
+                </Dialog>
                 <Button variant="outline" onClick={() => setShowCalculator(true)}>
                   <Calculator />
                   حاسبة المبلغ
@@ -693,6 +736,14 @@ export function QuickSalePage() {
             </>
           }
         />
+        {pendingInvoice && (
+          <p
+            role="status"
+            className="rounded-lg border border-border bg-warning-soft p-3 text-sm text-warning-foreground"
+          >
+            حُفظت الفاتورة رقم {pendingInvoice} للمزامنة. تحقق من حالة ترحيلها قبل إعادة البيع.
+          </p>
+        )}
         <main className="grid items-start gap-6 lg:grid-cols-[minmax(16rem,0.85fr)_minmax(0,1.8fr)]">
           <div className="min-w-0 space-y-5">
             <section className="space-y-4" aria-label="قائمة الأصناف">

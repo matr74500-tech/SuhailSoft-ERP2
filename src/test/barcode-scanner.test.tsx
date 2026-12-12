@@ -9,7 +9,7 @@ const camera = vi.hoisted(() => ({
     clear: ReturnType<typeof vi.fn>;
     decode?: (text: string) => void;
   }>,
-  startResult: Promise<unknown> | null,
+  startResult: null as Promise<unknown> | null,
 }));
 
 vi.mock("html5-qrcode", () => ({

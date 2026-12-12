@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 pg_bin=${POSTGRES_BIN_DIR:-$(pg_config --bindir)}
-for command in initdb pg_ctl psql; do
+for command in initdb pg_ctl psql pg_dump pg_restore; do
   if [[ ! -x "$pg_bin/$command" ]]; then
     printf 'PostgreSQL server tools are missing from %s; set POSTGRES_BIN_DIR.\n' "$pg_bin" >&2
     exit 1
@@ -61,4 +61,27 @@ while IFS= read -r migration; do
 done <"$scratch/journal"
 
 db --file=tests/sql/cash-shift-smoke.sql
-printf 'Cash shift, sale replay, return, stock, cash, and journal reconciliation passed.\n'
+printf 'Cash shift, sale replay, return, stock, cash, journal reconciliation, and employee authorization passed.\n'
+
+# Restore a full synthetic SQL archive into a different database in the same
+# disposable cluster, then exercise the restored functions and policies.
+db <<'SQL'
+CREATE TABLE public.recovery_smoke_fixture (id integer PRIMARY KEY, label text NOT NULL);
+INSERT INTO public.recovery_smoke_fixture VALUES (1, 'recovery-check');
+CREATE DATABASE recovery_smoke;
+SQL
+env -i PATH="$PATH" "$pg_bin/pg_dump" --host="$scratch" --username=shift_smoke \
+  --format=custom --file="$scratch/recovery.backup" postgres
+env -i PATH="$PATH" "$pg_bin/pg_restore" --host="$scratch" --username=shift_smoke \
+  --dbname=recovery_smoke --single-transaction --exit-on-error "$scratch/recovery.backup"
+db --dbname=recovery_smoke <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT label FROM public.recovery_smoke_fixture WHERE id = 1) IS DISTINCT FROM 'recovery-check' THEN
+    RAISE EXCEPTION 'Expected the original row after restore';
+  END IF;
+END
+$$;
+SQL
+db --dbname=recovery_smoke --file=tests/sql/cash-shift-smoke.sql
+printf 'Synthetic archive restored to an isolated database; financial and authorization checks passed there.\n'

@@ -5,16 +5,19 @@ import { AlertTriangle, RefreshCw, Trash2, Clock } from "lucide-react";
 import {
   getRpcQueue,
   removeRpc,
-  enqueueRpc,
   rpcBackoffDelayMs,
   rpcShouldAutoRetry,
   type QueuedRpc,
 } from "@/lib/offline/rpc-queue";
 import { toast } from "sonner";
+import { syncQueuedRpc } from "@/lib/offline/rpc-sync";
+import { useAuth } from "@/lib/use-auth";
 
 export function OfflineQueue() {
   const [queue, setQueue] = useState<QueuedRpc[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const { session } = useAuth();
 
   useEffect(() => {
     let active = true;
@@ -46,16 +49,20 @@ export function OfflineQueue() {
   };
 
   const retry = async (item: QueuedRpc) => {
+    if (!navigator.onLine) {
+      toast.error("اتصل بالإنترنت لإعادة المزامنة");
+      return;
+    }
+    setRetrying(item.id);
     try {
-      await enqueueRpc({
-        id: item.id,
-        name: item.name,
-        args: item.args,
-      });
-      toast.success(`تم إعادة جدولة "${item.name}"`);
+      const result = await syncQueuedRpc({ onlyIds: [item.id], retryIds: [item.id] });
+      if (result.errors[0]) toast.error(result.errors[0]);
+      else if (result.synced === 1) toast.success("تمت مزامنة العملية");
       await refreshQueue();
-    } catch (error) {
-      toast.error(`فشل إعادة الجدولة: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      toast.error("تعذرت إعادة المزامنة");
+    } finally {
+      setRetrying(null);
     }
   };
 
@@ -65,7 +72,8 @@ export function OfflineQueue() {
     await refreshQueue();
   };
 
-  if (loading || queue.length === 0) return <></>;
+  const ownQueue = session ? queue.filter((item) => item.ownerId === session.user.id) : [];
+  if (loading || ownQueue.length === 0) return null;
 
   return (
     <div className="w-full mb-4">
@@ -76,11 +84,11 @@ export function OfflineQueue() {
             <span className="font-semibold text-sm">عمليات معلّقة</span>
           </div>
           <Badge variant="destructive" className="text-xs">
-            {queue.length}
+            {ownQueue.length}
           </Badge>
         </div>
         <div className="space-y-2 max-h-64 overflow-y-auto">
-          {queue.map((item) => {
+          {ownQueue.map((item) => {
             const canRetry = rpcShouldAutoRetry(item.attempts ?? 0);
             const backoff = rpcBackoffDelayMs(item.attempts ?? 0);
             return (
@@ -97,7 +105,7 @@ export function OfflineQueue() {
                     محاولات: {item.attempts ?? 0} ·
                     {canRetry
                       ? `إعادة المحاولة خلال ${Math.round(backoff / 1000)}s`
-                      : "وصل الحد الأقصى"}
+                      : "توقفت المحاولة التلقائية"}
                   </div>
                   {item.conflict && (
                     <div className="text-[10px] text-destructive font-medium mt-0.5">
@@ -106,11 +114,13 @@ export function OfflineQueue() {
                   )}
                 </div>
                 <div className="flex gap-1">
-                  {canRetry && (
+                  {!item.conflict && item.status !== "manual" && (
                     <Button
                       size="icon"
                       variant="outline"
                       onClick={() => retry(item)}
+                      disabled={retrying !== null}
+                      aria-label="إعادة مزامنة العملية"
                       className="h-7 w-7 p-0"
                       title="إعادة المحاولة"
                     >
@@ -121,6 +131,8 @@ export function OfflineQueue() {
                     size="icon"
                     variant="destructive"
                     onClick={() => remove(item.id)}
+                    disabled={retrying !== null}
+                    aria-label="حذف العملية من الطابور"
                     className="h-7 w-7 p-0"
                     title="حذف العملية"
                   >

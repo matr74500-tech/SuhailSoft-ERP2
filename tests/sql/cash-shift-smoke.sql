@@ -97,3 +97,45 @@ BEGIN
 END
 $$;
 ROLLBACK;
+
+-- Exercise the installed policies and RPC checks with a restricted employee.
+BEGIN;
+SELECT set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000004', true);
+INSERT INTO auth.users (id, email, raw_user_meta_data)
+VALUES (auth.uid(), 'permission-admin@example.invalid', '{}');
+INSERT INTO public.user_roles (user_id, role) VALUES (auth.uid(), 'admin') ON CONFLICT DO NOTHING;
+INSERT INTO auth.users (id, email, raw_user_meta_data)
+VALUES ('20000000-0000-4000-8000-000000000001', 'cashier-smoke@example.invalid', '{}');
+INSERT INTO public.user_roles (user_id, role)
+VALUES ('20000000-0000-4000-8000-000000000001', 'cashier') ON CONFLICT DO NOTHING;
+INSERT INTO public.employee_permissions (user_id, pages, actions, fields)
+VALUES ('20000000-0000-4000-8000-000000000001', ARRAY['sales'], ARRAY['sales.draft'], ARRAY['name','price']);
+INSERT INTO public.products (id, name, code, unit, price, cost)
+VALUES ('20000000-0000-4000-8000-000000000002', 'Permission smoke product', 'PERMISSION-SMOKE', 'each', 100, 40);
+SELECT set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000001', true);
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+  product jsonb;
+BEGIN
+  SELECT row INTO product FROM public.visible_products() AS row
+    WHERE row->>'id' = '20000000-0000-4000-8000-000000000002';
+  IF product->>'name' IS DISTINCT FROM 'Permission smoke product'
+    OR (product->>'price')::numeric IS DISTINCT FROM 100 OR product->>'cost' IS NOT NULL THEN
+    RAISE EXCEPTION 'Sales lookup must show permitted fields and hide cost';
+  END IF;
+  IF EXISTS (SELECT FROM public.accounts) OR EXISTS (SELECT FROM public.backup_allowed_tables) THEN
+    RAISE EXCEPTION 'Sales-only staff must not see accounts or the administrator backup list';
+  END IF;
+  IF EXISTS (SELECT FROM public.offline_rpc_allowlist WHERE rpc_name = 'post_sale_offline' AND allowed) THEN
+    RAISE EXCEPTION 'Draft-only staff must not enqueue postings';
+  END IF;
+  BEGIN
+    PERFORM public.close_cash_shift('20000000-0000-4000-8000-000000000003', '{"YER":0}', NULL);
+    RAISE EXCEPTION 'Expected close_cash_shift to reject the employee';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'غير مصرح بإقفال الوردية' THEN RAISE; END IF;
+  END;
+END
+$$;
+ROLLBACK;

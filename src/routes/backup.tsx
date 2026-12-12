@@ -53,11 +53,12 @@ const TABLES = [
   "daily_cash_closings",
 ] as const;
 
-async function fetchAllowedTables(): Promise<Set<string>> {
-  const { data } = await supabase
+export async function fetchAllowedTables(): Promise<Set<string>> {
+  const { data, error } = await supabase
     .from("backup_allowed_tables" as never)
     .select("table_name")
     .eq("allowed", true);
+  if (error) throw new Error("تعذر تحميل قائمة الجداول المسموحة للنسخ والاستعادة");
   return new Set((data ?? []).map((row) => String((row as Record<string, unknown>)["table_name"])));
 }
 type Row = { id: string; created_at: string; size_bytes: number };
@@ -71,9 +72,30 @@ type BackupData = {
   table_count?: number;
   row_counts?: Record<string, number>;
   tables?: Record<string, unknown[]>;
+  integrity?: { algorithm: "SHA-256"; digest: string };
 };
 
 const CURRENT_BACKUP_VERSION = 2;
+
+// Sort object keys so the checksum survives JSONB storage, which can reorder keys.
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+async function checksum(data: Record<string, unknown>): Promise<string> {
+  if (!globalThis.crypto?.subtle) throw new Error("يتطلب التحقق من النسخة اتصالاً آمناً (HTTPS)");
+  const bytes = new TextEncoder().encode(canonicalJson(data));
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /** Dependencias entre tablas (FKs) para un orden seguro al restaurar. */
 const RESTORE_DEPS: Record<string, string[]> = {
@@ -151,6 +173,25 @@ export async function readBackupFile(file: File): Promise<BackupData | string> {
       return `الجدول "${name}" يحتوي على سجل غير صالح`;
     }
   }
+  if (obj["integrity"] !== undefined) {
+    const integrity = obj["integrity"];
+    if (
+      typeof integrity !== "object" ||
+      integrity === null ||
+      Array.isArray(integrity) ||
+      (integrity as Record<string, unknown>)["algorithm"] !== "SHA-256" ||
+      typeof (integrity as Record<string, unknown>)["digest"] !== "string" ||
+      !/^[0-9a-f]{64}$/.test((integrity as Record<string, string>)["digest"]!)
+    )
+      return "معلومات التحقق من النسخة غير صالحة";
+    const { integrity: _integrity, ...contents } = obj;
+    try {
+      if ((await checksum(contents)) !== (integrity as { digest: string }).digest)
+        return "فشل التحقق من سلامة النسخة؛ قد يكون الملف تالفاً أو معدلاً";
+    } catch {
+      return "تعذر التحقق من النسخة. افتح الموقع عبر اتصال آمن (HTTPS)";
+    }
+  }
   return data as BackupData;
 }
 
@@ -175,6 +216,9 @@ export async function executeRestore(
     const rows = tables[t];
     return Array.isArray(rows) && rows.length > 0 && allowedTables.has(t);
   });
+  if (!names.length) {
+    return { ok: false, message: "لا توجد سجلات في جداول مسموحة للاستعادة" };
+  }
   let total = 0;
   for (const t of restoreOrder(names)) {
     const rows = tables[t] as Record<string, unknown>[];
@@ -192,10 +236,12 @@ export async function executeRestore(
   return { ok: true, message: `تمت معالجة ${total} سجل؛ تم تجاهل السجلات الموجودة${skippedText}` };
 }
 
-export async function collect() {
+export async function collect(allowedTables: Set<string>) {
+  const tablesToCollect = TABLES.filter((table) => allowedTables.has(table));
+  if (!tablesToCollect.length) throw new Error("لا توجد جداول مدعومة ومسموحة للنسخ");
   const out: Record<string, unknown[]> = {};
   const rowCounts: Record<string, number> = {};
-  for (const t of TABLES) {
+  for (const t of tablesToCollect) {
     if (t === "products") {
       const rows: unknown[] = [];
       const pageSize = 1000;
@@ -216,10 +262,11 @@ export async function collect() {
     const rows: unknown[] = [];
     const pageSize = 1000;
     for (let from = 0; ; from += pageSize) {
-      const { data, error } = await supabase
-        .from(t)
-        .select("*")
-        .range(from, from + pageSize - 1);
+      let query = supabase.from(t).select("*");
+      for (const column of (RESTORE_KEYS[t] ?? "id").split(",")) {
+        query = query.order(column);
+      }
+      const { data, error } = await query.range(from, from + pageSize - 1);
       if (error) throw error;
       rows.push(...(data ?? []));
       if (!data || data.length < pageSize) break;
@@ -227,13 +274,17 @@ export async function collect() {
     out[t] = rows;
     rowCounts[t] = rows.length;
   }
-  return {
+  const contents = {
     app: "suhailsoft",
     version: 2,
     created_at: new Date().toISOString(),
-    table_count: TABLES.length,
+    table_count: tablesToCollect.length,
     row_counts: rowCounts,
     tables: out,
+  };
+  return {
+    ...contents,
+    integrity: { algorithm: "SHA-256" as const, digest: await checksum(contents) },
   };
 }
 function download(obj: unknown, name: string) {
@@ -251,7 +302,7 @@ function BackupPage() {
   const [file, setFile] = useState<BackupData | null>(null);
   const [preview, setPreview] = useState<Array<{ name: string; count: number }> | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const [allowedTables, setAllowedTables] = useState<Set<string>>(new Set(TABLES));
+  const [allowedTables, setAllowedTables] = useState<Set<string> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const load = () =>
     supabase
@@ -261,21 +312,25 @@ function BackupPage() {
       .then(({ data }) => setRows(data ?? []));
   useEffect(() => {
     void load();
-    void fetchAllowedTables().then(setAllowedTables);
+    void fetchAllowedTables()
+      .then(setAllowedTables)
+      .catch((error) => toast.error(error.message));
   }, []);
 
   async function run(target: "device" | "cloud") {
     setBusy(target);
     try {
-      const data = await collect();
+      const currentAllowed = await fetchAllowedTables();
+      setAllowedTables(currentAllowed);
+      const data = await collect(currentAllowed);
       if (target === "device") download(data, fname(data.created_at));
       else {
         const { data: u } = await supabase.auth.getUser();
-        const sizeBytes = JSON.stringify(data).length;
+        const sizeBytes = new TextEncoder().encode(JSON.stringify(data)).byteLength;
         const { error } = await supabase.rpc(
           "backup_create_if_allowed" as never,
           {
-            _allowed_tables: [...allowedTables],
+            _allowed_tables: Object.keys(data.tables),
             _data: data as never,
             _user_id: u.user?.id ?? null,
             _size_bytes: sizeBytes,
@@ -317,6 +372,8 @@ function BackupPage() {
 
   async function runRestore() {
     if (!file) return;
+    if (!window.confirm("هل تريد إضافة السجلات المفقودة من هذا الملف إلى قاعدة البيانات الحالية؟"))
+      return;
     setRestoring(true);
     try {
       const msg = await executeRestore(file, await fetchAllowedTables());
@@ -339,14 +396,22 @@ function BackupPage() {
       <SettingsNav current="/backup" />
       <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
         النسخة تشمل جداول محددة فقط؛ لا تشمل القيود والحسابات المحاسبية أو مرتجعات البيع أو حسابات
-        الدخول أو ملفات الصور. لا تعتمد عليها وحدها لاستعادة النظام بالكامل.
+        الدخول أو ملفات الصور. للتعافي الكامل استخدم نسخة قاعدة البيانات ونسخة ملفات التخزين.
+        <a
+          href="https://docs.lovable.dev/features/database-backups"
+          target="_blank"
+          rel="noreferrer"
+          className="ms-2 underline"
+        >
+          طريقة النسخ الكامل في Lovable
+        </a>
       </div>
       <div className="grid sm:grid-cols-2 gap-4 mb-6">
         <div className="rounded-xl bg-card shadow-card p-5 space-y-3">
           <div className="font-bold">حفظ في السحابة (المنصة)</div>
           <p className="text-sm text-muted-foreground">
             نسخة محفوظة على الخادم يمكن تنزيلها من أي جهاز. عدد الجداول المسموحة:{" "}
-            {allowedTables.size}.
+            {allowedTables?.size ?? "—"}.
           </p>
           <Button onClick={() => run("cloud")} disabled={!!busy}>
             {busy === "cloud" ? (
@@ -360,7 +425,8 @@ function BackupPage() {
         <div className="rounded-xl bg-card shadow-card p-5 space-y-3">
           <div className="font-bold">تنزيل إلى الجهاز</div>
           <p className="text-sm text-muted-foreground">
-            ملف يُحفظ على جوالك أو حاسوبك، ويمكنك رفعه إلى Google Drive أو أي موقع.
+            ملف غير مشفر يُحفظ على جوالك أو حاسوبك ويشمل الجداول المدعومة والمسموحة فقط؛ احفظه في
+            مكان آمن.
           </p>
           <Button variant="outline" onClick={() => run("device")} disabled={!!busy}>
             {busy === "device" ? (
@@ -378,7 +444,8 @@ function BackupPage() {
           الاستعادة تضيف السجلات غير الموجودة فقط وقد تتوقف بعد استعادة جزء من البيانات.
         </div>
         <p className="text-sm text-muted-foreground">
-          رفع ملف نسخ احتياطي (JSON) لاستعادة بيانات الجداول من هذا الجهاز.
+          رفع ملف نسخ احتياطي (JSON) لاستعادة بيانات الجداول من هذا الجهاز. النسخ الجديدة تتضمن بصمة
+          لكشف التلف؛ النسخ القديمة تظل مقبولة دون فحص البصمة.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <input

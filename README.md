@@ -12,7 +12,17 @@ Continue developing this project in the [Lovable editor](https://lovable.dev/pro
 - **Stay in sync**: every change made in Lovable is committed straight to this repository.
 - **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bc2292c0424fdde0f48be1fd8c8fe4a66687b1a8f2434db7bc4e5c40e638c15d -->
+
+## تشغيل النظام
+
+[دليل النسخ الاحتياطي والتعافي واختبار أندرويد](docs/operations-ar.md)
+
 ## Development
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
 
