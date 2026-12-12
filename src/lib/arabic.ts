@@ -18,7 +18,7 @@ function removeDiacritics(input: string): string {
 
 /** Normalizes Arabic text so searches ignore letter-form differences and diacritics. */
 export function normalizeArabic(input: string): string {
-  return removeDiacritics(input)
+  return removeDiacritics(normalizeDigits(input.normalize("NFKC")))
     .toLowerCase()
     .replace(ARABIC_HAMZAS_TO_ALIF, "ا")
     .replace(ARABIC_TA_TO_HEH, "ه")
@@ -28,79 +28,147 @@ export function normalizeArabic(input: string): string {
     .trim();
 }
 
-export function matchesSearch(haystack: (string | null | undefined)[], query: string): boolean {
-  const q = normalizeArabic(query);
-  if (!q) return true;
-  return haystack.some((h) => h && normalizeArabic(h).includes(q));
+export function normalizeDigits(input: string): string {
+  return input.replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 0xf));
 }
 
-/** Normalize product fields once and reuse them across successive searches. */
+type SearchField = string | number | null | undefined;
+type SearchIndex<T> = Array<{ item: T; fields: string[] }>;
+
+function normalizeFields(fields: readonly SearchField[]): string[] {
+  return fields.flatMap((field) =>
+    field == null || field === "" ? [] : [normalizeArabic(String(field))],
+  );
+}
+
+export function matchesSearch(fields: readonly SearchField[], query: string): boolean {
+  const normalized = normalizeArabic(query);
+  return !normalized || matchesIndexedFields(normalizeFields(fields), normalized);
+}
+
+/** Normalize fields once for lists that are searched repeatedly. */
 export function indexSearchFields<T>(
   items: readonly T[],
-  fields: (item: T) => readonly (string | null | undefined)[],
-): Array<{ item: T; fields: string[] }> {
-  return items.map((item) => ({
-    item,
-    fields: fields(item)
-      .filter((field): field is string => Boolean(field))
-      .map(normalizeArabic),
-  }));
+  fields: (item: T) => readonly SearchField[],
+): SearchIndex<T> {
+  return items.map((item) => ({ item, fields: normalizeFields(fields(item)) }));
+}
+
+function containsTerms(fields: readonly string[], terms: readonly string[]): boolean {
+  return terms.every((term) => fields.some((field) => field.includes(term)));
 }
 
 export function matchesIndexedFields(fields: readonly string[], normalizedQuery: string): boolean {
-  return !normalizedQuery || fields.some((field) => field.includes(normalizedQuery));
+  return !normalizedQuery || containsTerms(fields, normalizedQuery.split(" "));
 }
 
-export type SearchScore = {
-  score: number;
-  matchType: "exact" | "prefix" | "word-start" | "contains";
-  matchedField: "name" | "code" | "barcode" | "custom_barcode";
+type MatchType = "exact" | "prefix" | "word-start" | "contains";
+
+function scoreField(field: string, query: string): number {
+  if (field === query) return 1000;
+  if (field.startsWith(query)) return 800;
+  if (!field.includes(query)) return 0;
+  return field.includes(" " + query) ? 600 : 400;
+}
+
+/** Exact identifier, phrase match, then all words in any order. Ties keep the input order. */
+export function rankSearchIndex<T>(
+  index: SearchIndex<T>,
+  query: string,
+  exactIdentifier?: (item: T, literal: string) => boolean,
+): T[] {
+  const normalized = normalizeArabic(query);
+  if (!normalized) return index.map(({ item }) => item);
+  const terms = normalized.split(" ");
+  const literal = query.trim();
+  const matches: Array<{ item: T; score: number }> = [];
+  for (const { item, fields } of index) {
+    let score = exactIdentifier?.(item, literal) ? 1200 : 0;
+    if (!score) {
+      for (const field of fields) score = Math.max(score, scoreField(field, normalized));
+    }
+    if (score || (terms.length > 1 && containsTerms(fields, terms))) {
+      matches.push({ item, score });
+    }
+  }
+  return matches.sort((a, b) => b.score - a.score).map(({ item }) => item);
+}
+
+export function searchRows<T>(
+  items: readonly T[],
+  query: string,
+  fields: (item: T) => readonly SearchField[],
+): T[] {
+  if (!query.trim()) return Array.from(items);
+  return rankSearchIndex(indexSearchFields(items, fields), query);
+}
+
+type SearchableProduct = {
+  name?: string | null;
+  code?: string | null;
+  barcode?: string | null;
+  custom_barcode?: string | null;
+  model_no?: string | null;
+  description?: string | null;
 };
 
-function getMatchScore(haystack: string, query: string): SearchScore | null {
-  const normHaystack = normalizeArabic(haystack);
-  const normQuery = normalizeArabic(query);
-  if (!normQuery || !normHaystack) return null;
+const PRODUCT_FIELDS = ["name", "code", "barcode", "custom_barcode", "model_no"] as const;
 
-  // Exact match
-  if (normHaystack === normQuery) {
-    return { score: 1000, matchType: "exact", matchedField: "name" };
-  }
+export const productSearchFields = (product: SearchableProduct) =>
+  PRODUCT_FIELDS.map((field) => product[field]);
 
-  // Starts with query (prefix)
-  if (normHaystack.startsWith(normQuery)) {
-    return { score: 800, matchType: "prefix", matchedField: "name" };
-  }
+export const exactProductIdentifier = (product: SearchableProduct, literal: string) =>
+  [product.code, product.barcode, product.custom_barcode].some((id) => id === literal);
 
-  // Word starts with query
-  const words = normHaystack.split(/\s+/);
-  if (words.some((w) => w.startsWith(normQuery))) {
-    return { score: 600, matchType: "word-start", matchedField: "name" };
-  }
-
-  // Contains query
-  if (normHaystack.includes(normQuery)) {
-    return { score: 400, matchType: "contains", matchedField: "name" };
-  }
-
-  return null;
+export function searchProductRows<T extends SearchableProduct>(
+  items: readonly T[],
+  query: string,
+): T[] {
+  if (!query.trim()) return Array.from(items);
+  return rankSearchIndex(
+    indexSearchFields(items, productSearchFields),
+    query,
+    exactProductIdentifier,
+  );
 }
 
-/** Smart product search with ranked results */
+function phoneDigits(phone: string | null | undefined): string | undefined {
+  return phone ? normalizeDigits(phone).replace(/[^0-9]/g, "") : undefined;
+}
+
+export function searchPeople<
+  T extends {
+    name?: string | null;
+    phone?: string | null;
+    secondary_phone?: string | null;
+    secondaryPhone?: string | null;
+    code?: SearchField;
+    email?: string | null;
+    address?: string | null;
+  },
+>(items: readonly T[], query: string): T[] {
+  const literal = normalizeDigits(query);
+  const search = /^[+() .\d-]+$/.test(literal) ? phoneDigits(literal) || query : query;
+  return searchRows(items, search, (person) => [
+    person.name,
+    person.code,
+    person.email,
+    person.address,
+    person.phone,
+    person.secondary_phone ?? person.secondaryPhone,
+    phoneDigits(person.phone),
+    phoneDigits(person.secondary_phone ?? person.secondaryPhone),
+  ]);
+}
+
 export interface ProductSearchResult<T = unknown> {
   product: T;
-  score: number;
-  matchType: "exact" | "prefix" | "word-start" | "contains";
-  matchedField: "name" | "code" | "barcode" | "custom_barcode";
-  highlightedName: string;
+  matchType: MatchType;
+  matchedField: (typeof PRODUCT_FIELDS)[number];
 }
 
 export function searchProducts<
-  T extends {
-    name?: string;
-    code?: string | null;
-    barcode?: string | null;
-    custom_barcode?: string | null;
+  T extends SearchableProduct & {
     warehouse_id?: string | null;
     attributes?: Record<string, unknown>;
   },
@@ -109,92 +177,42 @@ export function searchProducts<
   query: string,
   options?: { limit?: number; warehouseId?: string; minStock?: number },
 ): ProductSearchResult<T>[] {
-  if (!query.trim()) return [];
+  const normalized = normalizeArabic(query);
+  if (!normalized) return [];
 
-  const q = normalizeArabic(query.trim());
-  const results: ProductSearchResult<T>[] = [];
-
-  for (const product of products) {
-    // Check warehouse stock if specified
-    if (options?.warehouseId && product.warehouse_id !== options.warehouseId) continue;
-    const stock = (product.attributes?.["stock"] as number) || 0;
-    if (options?.minStock && stock < options.minStock) continue;
-
-    let bestScore: SearchScore | null = null;
-    let matchedField: "name" | "code" | "barcode" | "custom_barcode" = "name";
-
-    // Check name
-    const nameScore = getMatchScore(product.name ?? "", q);
-    if (nameScore) {
-      bestScore = nameScore;
-      matchedField = "name";
-    }
-
-    // Check code
-    if (product.code) {
-      const codeScore = getMatchScore(product.code, q);
-      if (codeScore && (!bestScore || codeScore.score > bestScore.score)) {
-        bestScore = codeScore;
-        matchedField = "code";
+  const eligible = products.filter((product) => {
+    if (options?.warehouseId && product.warehouse_id !== options.warehouseId) return false;
+    const stock = Number(product.attributes?.["stock"]) || 0;
+    return !options?.minStock || stock >= options.minStock;
+  });
+  const literal = query.trim();
+  return searchProductRows(eligible, query)
+    .slice(0, options?.limit ?? 50)
+    .map((product) => {
+      let matchedField: ProductSearchResult["matchedField"] = "name";
+      let bestScore = 0;
+      for (const field of PRODUCT_FIELDS) {
+        const value = product[field];
+        if (!value) continue;
+        const score =
+          field !== "name" && field !== "model_no" && value === literal
+            ? 1200
+            : scoreField(normalizeArabic(value), normalized);
+        if (score > bestScore) {
+          matchedField = field;
+          bestScore = score;
+        }
       }
-    }
-
-    // Check barcode
-    if (product.barcode) {
-      const barcodeScore = getMatchScore(product.barcode, q);
-      if (barcodeScore && (!bestScore || barcodeScore.score > bestScore.score)) {
-        bestScore = barcodeScore;
-        matchedField = "barcode";
-      }
-    }
-
-    // Check custom_barcode
-    if (product.custom_barcode) {
-      const cbScore = getMatchScore(product.custom_barcode, q);
-      if (cbScore && (!bestScore || cbScore.score > bestScore.score)) {
-        bestScore = cbScore;
-        matchedField = "custom_barcode";
-      }
-    }
-
-    if (bestScore) {
-      // Create highlighted name
-      const highlightedName = highlightMatch(product.name ?? "", q);
-
-      results.push({
-        product,
-        score: bestScore.score,
-        matchType: bestScore.matchType,
-        matchedField,
-        highlightedName,
-      });
-    }
-  }
-
-  // Sort by score descending, then by name
-  results.sort(
-    (a, b) => b.score - a.score || (a.product.name ?? "").localeCompare(b.product.name ?? ""),
-  );
-
-  return results.slice(0, options?.limit ?? 50);
-}
-
-function highlightMatch(text: string, query: string): string {
-  const normQuery = normalizeArabic(query);
-  if (!normQuery) return text;
-
-  // Find the match position in original text (preserving Arabic)
-  const normText = normalizeArabic(text);
-  const idx = normText.indexOf(normQuery);
-  if (idx === -1) return text;
-
-  // Map back to original text (approximate)
-  // For simplicity, we'll just wrap the matching part
-  const before = text.slice(0, idx);
-  const match = text.slice(idx, idx + query.length);
-  const after = text.slice(idx + query.length);
-
-  return `${before}<mark class="bg-yellow-200 px-0.5 rounded">${match}</mark>${after}`;
+      const matchType =
+        bestScore >= 1000
+          ? "exact"
+          : bestScore >= 800
+            ? "prefix"
+            : bestScore >= 600
+              ? "word-start"
+              : "contains";
+      return { product, matchType, matchedField };
+    });
 }
 
 export const usernameToEmail = (u: string) =>

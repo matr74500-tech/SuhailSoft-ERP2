@@ -1,3 +1,4 @@
+import { searchRows } from "@/lib/arabic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
@@ -238,9 +239,10 @@ function Dashboard() {
   const availableGroups = GROUPS.filter((group) =>
     shortcuts.some((item) => item.group === group.id),
   );
-  const filtered = shortcuts.filter(
-    (item) =>
-      (activeGroup === "all" || item.group === activeGroup) && item.label.includes(query.trim()),
+  const filtered = searchRows(
+    shortcuts.filter((item) => activeGroup === "all" || item.group === activeGroup),
+    query,
+    (item) => [item.label, item.to],
   );
   async function refresh() {
     setRefreshing(true);

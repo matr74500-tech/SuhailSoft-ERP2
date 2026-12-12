@@ -5,7 +5,7 @@ import { Loader2, Save, Search, Percent } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { useInventory } from "@/hooks/use-inventory";
-import { matchesSearch } from "@/lib/arabic";
+import { searchProductRows } from "@/lib/arabic";
 import { PRICE_TIERS, adjustPrice, type PriceKey } from "@/lib/inventory-utils";
 import { supabase } from "@/integrations/supabase/client";
 import { enqueueRpc, isTransientNetworkError } from "@/lib/offline/rpc-queue";
@@ -55,9 +55,9 @@ function PricesPage() {
 
   const list = useMemo(
     () =>
-      products.filter(
-        (p) =>
-          (cat === ALL || p.category_id === cat) && matchesSearch([p.name, p.code, p.barcode], q),
+      searchProductRows(
+        products.filter((p) => cat === ALL || p.category_id === cat),
+        q,
       ),
     [products, cat, q],
   );

@@ -6,7 +6,7 @@ import { AppShell } from "@/components/AppShell";
 import { BarcodeSvg } from "@/components/BarcodeSvg";
 import { BarcodeScanner } from "@/components/BarcodeScanner";
 import { useInventory } from "@/hooks/use-inventory";
-import { matchesSearch } from "@/lib/arabic";
+import { searchProductRows } from "@/lib/arabic";
 import { PRICE_TIERS, findByCode, type PriceKey } from "@/lib/inventory-utils";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -69,10 +69,7 @@ function LabelsPage() {
   const [layout, setLayout] = useState<LayoutKey>("a4_3");
   const L = LAYOUTS[layout];
 
-  const list = useMemo(
-    () => products.filter((p) => matchesSearch([p.name, p.barcode, p.custom_barcode, p.code], q)),
-    [products, q],
-  );
+  const list = useMemo(() => searchProductRows(products, q), [products, q]);
   const labels = products.flatMap((p) => Array.from({ length: sel[p.id] ?? 0 }, () => p));
 
   const text = (o: TextOpt, p: (typeof products)[number]) =>

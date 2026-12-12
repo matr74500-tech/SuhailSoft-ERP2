@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { serverSearchFilters } from "@/lib/server-search";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Search,
@@ -128,30 +129,56 @@ function SalesCustomersPage() {
   };
   const [form, setForm] = useState(formState);
 
+  const latestRequest = useRef<AbortController | null>(null);
   const loadData = useCallback(async () => {
+    latestRequest.current?.abort();
+    const request = new AbortController();
+    latestRequest.current = request;
     setLoading(true);
     try {
-      let customerQuery = supabase
-        .from("customers")
-        .select("*", { count: "exact" })
-        .ilike("name", `%${searchQuery}%`);
+      let customerQuery = supabase.from("customers").select("*", { count: "exact" });
+      for (const filter of serverSearchFilters(searchQuery, [
+        "name",
+        "phone",
+        "secondary_phone",
+        "email",
+        "code",
+      ])) {
+        customerQuery = customerQuery.or(filter);
+      }
       if (filterStatus !== "all")
         customerQuery = customerQuery.eq("active", filterStatus === "active");
       if (filterType !== "all") customerQuery = customerQuery.eq("customer_type", filterType);
       const [c, r] = await Promise.all([
-        customerQuery.order("name").range((page - 1) * pageSize, page * pageSize - 1),
+        customerQuery
+          .order("name")
+          .order("id")
+          .range((page - 1) * pageSize, page * pageSize - 1)
+          .abortSignal(request.signal),
         supabase.from("sales_representatives").select("*").eq("active", true).order("name"),
       ]);
+      if (request.signal.aborted) return;
+      if (c.error) {
+        setCustomers([]);
+        setTotalCount(0);
+        toast.error("تعذر تحميل نتائج العملاء");
+        return;
+      }
       setCustomers(c.data ?? []);
       setTotalCount(c.count ?? 0);
       setReps(r.data ?? []);
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [searchQuery, filterType, filterStatus, page, pageSize]);
 
   useEffect(() => {
-    loadData();
+    setLoading(true);
+    const timer = window.setTimeout(() => void loadData(), 250);
+    return () => {
+      window.clearTimeout(timer);
+      latestRequest.current?.abort();
+    };
   }, [loadData]);
 
   const filteredCustomers = useMemo(() => customers, [customers]);
@@ -247,7 +274,7 @@ function SalesCustomersPage() {
     return "text-muted-foreground";
   }
 
-  const totalPages = Math.ceil(totalCount / pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   return (
     <AppShell>
@@ -337,11 +364,21 @@ function SalesCustomersPage() {
                   <Input
                     placeholder="بحث بالاسم، الهاتف، الإيميل..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    maxLength={80}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setPage(1);
+                    }}
                     className="pl-10"
                   />
                 </div>
-                <Select value={filterType} onValueChange={setFilterType}>
+                <Select
+                  value={filterType}
+                  onValueChange={(value) => {
+                    setFilterType(value);
+                    setPage(1);
+                  }}
+                >
                   <SelectTrigger className="w-40">
                     <SelectValue placeholder="النوع" />
                   </SelectTrigger>
@@ -354,7 +391,13 @@ function SalesCustomersPage() {
                     ))}
                   </SelectContent>
                 </Select>
-                <Select value={filterStatus} onValueChange={setFilterStatus}>
+                <Select
+                  value={filterStatus}
+                  onValueChange={(value) => {
+                    setFilterStatus(value);
+                    setPage(1);
+                  }}
+                >
                   <SelectTrigger className="w-36">
                     <SelectValue placeholder="الحالة" />
                   </SelectTrigger>
@@ -412,7 +455,7 @@ function SalesCustomersPage() {
                     ) : filteredCustomers.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
-                          لا توجد عملاء
+                          لا يوجد عملاء
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -536,7 +579,7 @@ function SalesCustomersPage() {
                             variant="outline"
                             size="sm"
                             onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                            disabled={page === totalPages}
+                            disabled={page >= totalPages}
                           >
                             <ChevronRight className="h-4 w-4" />
                           </Button>

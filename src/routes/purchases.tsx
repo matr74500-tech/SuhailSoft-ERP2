@@ -1,5 +1,5 @@
 import { useAuth } from "@/lib/use-auth";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Loader2,
@@ -18,7 +18,12 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { BarcodeScanner } from "@/components/BarcodeScanner";
 import { useInventory, type Product } from "@/hooks/use-inventory";
-import { matchesSearch } from "@/lib/arabic";
+import {
+  exactProductIdentifier,
+  indexSearchFields,
+  productSearchFields,
+  rankSearchIndex,
+} from "@/lib/arabic";
 import { findByCode, num, readSheet, str, toBaseQty } from "@/lib/inventory-utils";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
@@ -102,11 +107,11 @@ function PurchasesPage() {
     loadHistory();
   }, []);
 
-  const suggestions = q.trim()
-    ? products
-        .filter((p) => matchesSearch([p.name, p.code, p.barcode, p.custom_barcode], q))
-        .slice(0, 8)
-    : [];
+  const searchIndex = useMemo(() => indexSearchFields(products, productSearchFields), [products]);
+  const suggestions = useMemo(
+    () => (q.trim() ? rankSearchIndex(searchIndex, q, exactProductIdentifier).slice(0, 8) : []),
+    [searchIndex, q],
+  );
 
   function addProduct(p: Product, qty = 1, cost?: number, price = "", wholesale = "") {
     setLines((ls) => {

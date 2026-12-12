@@ -1,3 +1,4 @@
+import { searchProductRows } from "@/lib/arabic";
 import { SettingsNav } from "@/components/SettingsNav";
 import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
@@ -780,7 +781,7 @@ function MinimumsEditor({ inv }: { inv: ReturnType<typeof useInventory> }) {
     if (error) toast.error(error.message);
     else toast.success("تم حفظ الحد الأدنى");
   }
-  const list = inv.products.filter((p) => !q || p.name.includes(q) || p.code?.includes(q));
+  const list = searchProductRows(inv.products, q);
   return (
     <div className="space-y-3 mt-4">
       <div className="flex flex-wrap gap-2">

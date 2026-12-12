@@ -1,3 +1,4 @@
+import { searchPeople } from "@/lib/arabic";
 import { FinancePageHeader } from "@/components/FinanceWorkspace";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
@@ -372,14 +373,7 @@ function AccountStatementsPage() {
   }, [tab, selectedSupplier, loadSupplierStatement]);
 
   const filteredCustomers = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    return customers.filter((c) => {
-      const matchQ =
-        !term ||
-        c.name.toLowerCase().includes(term) ||
-        c.phone.toLowerCase().includes(term) ||
-        c.secondaryPhone.toLowerCase().includes(term);
-      if (!matchQ) return false;
+    return searchPeople(customers, q).filter((c) => {
       if (statusFilter === "active") return c.active;
       if (statusFilter === "inactive") return !c.active;
       if (statusFilter === "overlimit")
@@ -388,13 +382,7 @@ function AccountStatementsPage() {
     });
   }, [customers, q, statusFilter]);
 
-  const filteredSuppliers = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    return suppliers.filter((s) => {
-      if (!term) return true;
-      return s.name.toLowerCase().includes(term) || s.phone.toLowerCase().includes(term);
-    });
-  }, [suppliers, q]);
+  const filteredSuppliers = useMemo(() => searchPeople(suppliers, q), [suppliers, q]);
 
   const customerSummary = useMemo(() => {
     const totalBalance = customers.reduce((s, c) => s + (c.balance > 0 ? c.balance : 0), 0);

@@ -1,3 +1,4 @@
+import { searchPeople, searchProductRows, searchRows } from "@/lib/arabic";
 import { saveSaleDraft } from "@/lib/sales-documents";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { createFileRoute } from "@tanstack/react-router";
@@ -154,6 +155,7 @@ function SalesQuotationsPage() {
   const [notes, setNotes] = useState("");
   const [terms, setTerms] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [customerSearch, setCustomerSearch] = useState("");
   const [showProductSearch, setShowProductSearch] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
@@ -194,25 +196,15 @@ function SalesQuotationsPage() {
     loadQuotations();
   }, [loadQuotations]);
 
-  const filteredProducts = useMemo(() => {
-    if (!searchQuery.trim()) return products;
-    const q = searchQuery.trim().toLowerCase();
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.code?.toLowerCase().includes(q) ||
-        p.barcode?.includes(q) ||
-        p.custom_barcode?.includes(q),
-    );
-  }, [products, searchQuery]);
+  const filteredProducts = useMemo(
+    () => searchProductRows(products, searchQuery),
+    [products, searchQuery],
+  );
 
-  const filteredQuotes = useMemo(() => {
-    if (!searchQuery.trim()) return quotations;
-    const q = searchQuery.trim().toLowerCase();
-    return quotations.filter(
-      (qt) => qt.number?.toString().includes(q) || qt.customer_name?.toLowerCase().includes(q),
-    );
-  }, [quotations, searchQuery]);
+  const filteredQuotes = useMemo(
+    () => searchRows(quotations, searchQuery, (row) => [row.number, row.customer_name]),
+    [quotations, searchQuery],
+  );
 
   const totals = useMemo(() => {
     let subtotal = 0,
@@ -933,8 +925,9 @@ function SalesQuotationsPage() {
           </DialogHeader>
           <div className="space-y-3 p-4">
             <Input
-              placeholder="بحث..."
-              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="اسم العميل أو هاتفه أو كوده…"
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
               autoFocus
             />
             <div className="max-h-64 overflow-y-auto space-y-1">
@@ -948,26 +941,24 @@ function SalesQuotationsPage() {
               >
                 <User className="h-4 w-4 mr-2" /> نقدي
               </Button>
-              {customers
-                .filter((c) => c.name.toLowerCase().includes(searchQuery.toLowerCase()))
-                .map((c) => (
-                  <Button
-                    key={c.id}
-                    variant="outline"
-                    className="w-full justify-start gap-3"
-                    onClick={() => {
-                      setSelectedCustomer(c);
-                      setShowCustomerDialog(false);
-                    }}
-                  >
-                    <div className="flex-1 text-right">
-                      <div className="font-medium">{c.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        رصيد: {formatNumber(c.balance_yer || 0)}
-                      </div>
+              {searchPeople(customers, customerSearch).map((c) => (
+                <Button
+                  key={c.id}
+                  variant="outline"
+                  className="w-full justify-start gap-3"
+                  onClick={() => {
+                    setSelectedCustomer(c);
+                    setShowCustomerDialog(false);
+                  }}
+                >
+                  <div className="flex-1 text-right">
+                    <div className="font-medium">{c.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      رصيد: {formatNumber(c.balance_yer || 0)}
                     </div>
-                  </Button>
-                ))}
+                  </div>
+                </Button>
+              ))}
             </div>
           </div>
         </DialogContent>

@@ -1,3 +1,4 @@
+import { searchPeople } from "@/lib/arabic";
 import { FinancePageHeader, FinanceStat } from "@/components/FinanceWorkspace";
 import { useState, useEffect, useMemo, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
@@ -698,13 +699,8 @@ function CustomersPage() {
   const inactivityDays = settings?.inactive_customer_days ?? null;
   const filtered = useMemo(
     () =>
-      customers.filter(
-        (c) =>
-          (c.name.includes(q) ||
-            c.phone.includes(q) ||
-            c.address.includes(q) ||
-            (c.code && c.code.includes(q))) &&
-          (!inactiveOnly || isInactiveCustomer(c, inactivityDays)),
+      searchPeople(customers, q).filter(
+        (c) => !inactiveOnly || isInactiveCustomer(c, inactivityDays),
       ),
     [customers, q, inactiveOnly, inactivityDays],
   );

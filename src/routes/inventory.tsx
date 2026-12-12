@@ -21,7 +21,12 @@ import { BarcodeScanner } from "@/components/BarcodeScanner";
 import { ProductDialog } from "@/components/ProductDialog";
 import { useInventory, type Product } from "@/hooks/use-inventory";
 import { useAuth } from "@/lib/use-auth";
-import { indexSearchFields, matchesIndexedFields, normalizeArabic } from "@/lib/arabic";
+import {
+  exactProductIdentifier,
+  indexSearchFields,
+  productSearchFields,
+  rankSearchIndex,
+} from "@/lib/arabic";
 import { PRICE_TIERS, findByCode, num, readSheet, str, writeSheet } from "@/lib/inventory-utils";
 import { writeInventoryImport, type ImportProgress } from "@/lib/inventory-import";
 import type { TablesInsert } from "@/integrations/supabase/types";
@@ -78,11 +83,18 @@ function InventoryPage() {
   const { products, warehouses, categories, qty, loading, categoryName } = inv;
   const { canAction, canField, canPage } = useAuth();
   const search = Route.useSearch();
-  const [q, setQ] = useState(search.q ?? "");
+  const [localQuery, setLocalQuery] = useState({ fromUrl: search.q, value: search.q ?? "" });
+  const q = localQuery.fromUrl === search.q ? localQuery.value : (search.q ?? "");
+  const setQ = useCallback(
+    (value: string) => setLocalQuery({ fromUrl: search.q, value }),
+    [search.q],
+  );
   const [page, setPage] = useState(1);
   const [cat, setCat] = useState(ALL);
   const [wh, setWh] = useState(ALL);
   const [missingOnly, setMissingOnly] = useState(false);
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const canSeeQuantity = canField("quantity");
   const [dialog, setDialog] = useState<{
     open: boolean;
     product?: Product | null;
@@ -97,29 +109,32 @@ function InventoryPage() {
   const missingCount = useMemo(() => products.filter(hasMissingData).length, [products]);
 
   const searchIndex = useMemo(
-    () =>
-      indexSearchFields(products, (p) => [
-        p.name,
-        p.barcode,
-        p.custom_barcode,
-        p.code,
-        p.model_no,
-        p.description,
-      ]),
+    () => indexSearchFields(products, (p) => [...productSearchFields(p), p.description]),
     [products],
   );
-  const filtered = useMemo(() => {
-    const query = normalizeArabic(q);
-    return searchIndex
-      .filter(
-        ({ item: p, fields }) =>
-          (!missingOnly || hasMissingData(p)) &&
-          (cat === ALL || p.category_id === cat) &&
-          (wh === ALL || qty(p.id, wh) > 0 || p.warehouse_id === wh) &&
-          matchesIndexedFields(fields, query),
-      )
-      .map(({ item }) => item);
-  }, [searchIndex, q, cat, wh, missingOnly, qty]);
+  const filtered = useMemo(
+    () =>
+      rankSearchIndex(
+        searchIndex.filter(
+          ({ item: p }) =>
+            (!missingOnly || hasMissingData(p)) &&
+            (cat === ALL || p.category_id === cat) &&
+            (wh === ALL || qty(p.id, wh) > 0 || p.warehouse_id === wh) &&
+            (!canSeeQuantity || !availableOnly || qty(p.id, wh === ALL ? undefined : wh) > 0),
+        ),
+        q,
+        exactProductIdentifier,
+      ),
+    [searchIndex, q, cat, wh, missingOnly, availableOnly, canSeeQuantity, qty],
+  );
+  const resetFilters = () => {
+    setQ("");
+    setPage(1);
+    setCat(ALL);
+    setWh(ALL);
+    setAvailableOnly(false);
+    setMissingOnly(false);
+  };
 
   const lowCount = useMemo(
     () =>
@@ -142,7 +157,7 @@ function InventoryPage() {
         else toast.info("الصنف غير مسجل");
       }
     },
-    [products, canAction],
+    [products, canAction, setQ],
   );
 
   async function exportExcel() {
@@ -298,7 +313,7 @@ function InventoryPage() {
               <Search className="absolute right-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
               <Input
                 className="pr-10 h-11 bg-card"
-                placeholder="ابحث بالاسم أو الكود أو الباركود…"
+                placeholder="ابحث بالاسم أو الكود أو الباركود أو الموديل…"
                 value={q}
                 onChange={(e) => {
                   setQ(e.target.value);
@@ -407,6 +422,24 @@ function InventoryPage() {
               ))}
             </SelectContent>
           </Select>
+          {canSeeQuantity && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={availableOnly}
+                onChange={(event) => {
+                  setAvailableOnly(event.target.checked);
+                  setPage(1);
+                }}
+              />
+              المتوفر فقط
+            </label>
+          )}
+          {(q || cat !== ALL || wh !== ALL || missingOnly || (canSeeQuantity && availableOnly)) && (
+            <Button variant="ghost" size="sm" onClick={resetFilters}>
+              مسح البحث والفلاتر
+            </Button>
+          )}
           <div className="flex-1" />
           {lowCount > 0 && (
             <Badge variant="destructive" className="flex items-center gap-1 px-3 py-2 text-sm">
@@ -596,7 +629,7 @@ function InventoryPage() {
                         <Package className="size-12 opacity-30" />
                         <p className="text-sm">لا توجد أصناف مطابقة</p>
                         {q && (
-                          <Button variant="outline" size="sm" onClick={() => setQ("")}>
+                          <Button variant="outline" size="sm" onClick={resetFilters}>
                             مسح البحث
                           </Button>
                         )}

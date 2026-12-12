@@ -1,3 +1,4 @@
+import { productSearchFields, searchRows } from "@/lib/arabic";
 import { useState, useEffect, useMemo } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { History, User, Calendar, AlertTriangle, Filter, Search } from "lucide-react";
@@ -76,10 +77,7 @@ function MovementsPage() {
   const [q, setQ] = useState("");
   const [kindFilter, setKindFilter] = useState("all");
 
-  const productNames = useMemo(
-    () => new Map(products.map((item) => [item.id, item.name])),
-    [products],
-  );
+  const items = useMemo(() => new Map(products.map((item) => [item.id, item])), [products]);
   const warehouseNames = useMemo(
     () => new Map(warehouses.map((item) => [item.id, item.name])),
     [warehouses],
@@ -120,17 +118,23 @@ function MovementsPage() {
     };
   }, []);
 
-  const filtered = useMemo(() => {
-    return movements.filter((m) => {
-      const matchesSearch =
-        !q ||
-        productNames.get(m.product_id)?.includes(q) ||
-        m.product_id?.includes(q) ||
-        (m.note ?? "").includes(q);
-      const matchesKind = kindFilter === "all" || m.kind === kindFilter;
-      return matchesSearch && matchesKind;
-    });
-  }, [movements, q, kindFilter, productNames]);
+  const filtered = useMemo(
+    () =>
+      searchRows(
+        movements.filter((m) => kindFilter === "all" || m.kind === kindFilter),
+        q,
+        (m) => {
+          const product = items.get(m.product_id);
+          return [
+            ...(product ? productSearchFields(product) : []),
+            m.product_id,
+            m.note,
+            KIND_LABELS[m.kind],
+          ];
+        },
+      ),
+    [movements, q, kindFilter, items],
+  );
 
   return (
     <AppShell title="سجل حركة الأصناف والتدقيق">
@@ -287,7 +291,7 @@ function MovementsPage() {
                         </Badge>
                       </td>
                       <td className="p-3 text-xs font-medium">
-                        {productNames.get(m.product_id) || m.product_id}
+                        {items.get(m.product_id)?.name || m.product_id}
                       </td>
                       <td className="p-3 text-xs text-muted-foreground">
                         {warehouseNames.get(m.warehouse_id) || "المستودع"}

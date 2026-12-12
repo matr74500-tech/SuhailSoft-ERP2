@@ -1,3 +1,4 @@
+import { matchesSearch } from "@/lib/arabic";
 import { useCallback, useEffect, useMemo, useState, Fragment } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { RotateCcw, Filter, User, Activity, Clock, Loader2, Search } from "lucide-react";
@@ -96,18 +97,25 @@ function ActivityLogPage() {
   }, [loadLogs, loadUsers]);
 
   const filteredLogs = useMemo(() => {
-    const term = search.trim().toLowerCase();
     return logs.filter((log) => {
       if (filterUser !== "all" && log.user_id !== filterUser) return false;
       if (filterAction !== "all" && !log.action.toLowerCase().includes(filterAction.toLowerCase()))
         return false;
       if (filterDateFrom && log.created_at < filterDateFrom) return false;
       if (filterDateTo && log.created_at > filterDateTo) return false;
-      if (term) {
-        const hay =
-          `${log.action} ${log.entity_type ?? ""} ${log.entity_id ?? ""} ${log.username ?? ""} ${JSON.stringify(log.details ?? {})}`.toLowerCase();
-        if (!hay.includes(term)) return false;
-      }
+      if (
+        !matchesSearch(
+          [
+            log.action,
+            log.entity_type,
+            log.entity_id,
+            log.username,
+            JSON.stringify(log.details ?? {}),
+          ],
+          search,
+        )
+      )
+        return false;
       return true;
     });
   }, [logs, filterUser, filterAction, filterDateFrom, filterDateTo, search]);

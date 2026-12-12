@@ -1,4 +1,10 @@
-import { useState, useRef, useEffect, useCallback, type FormEvent } from "react";
+import {
+  exactProductIdentifier,
+  indexSearchFields,
+  productSearchFields,
+  rankSearchIndex,
+} from "@/lib/arabic";
+import { useState, useRef, useEffect, useCallback, useMemo, type FormEvent } from "react";
 import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
 import {
   Search,
@@ -133,7 +139,6 @@ function SalesPage() {
   const [drafts, setDrafts] = useState<SalesInvoice[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [q, setQ] = useState("");
-  const [searchResults, setSearchResults] = useState<Product[]>([]);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [showTierColumn, setShowTierColumn] = useState(true);
   const [warehouse, setWarehouse] = useState<string | undefined>(() => warehouses[0]?.id);
@@ -501,6 +506,11 @@ function SalesPage() {
     [defaultTier, warehouse, warehouses],
   );
 
+  const searchIndex = useMemo(() => indexSearchFields(products, productSearchFields), [products]);
+  const rankedProducts = useMemo(
+    () => rankSearchIndex(searchIndex, q, exactProductIdentifier),
+    [searchIndex, q],
+  );
   const onScan = useCallback(
     (code: string) => {
       const trimmed = code.trim();
@@ -1274,42 +1284,31 @@ function SalesPage() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setQ(val);
-                      if (val.trim()) {
-                        const matches = products.filter(
-                          (p) =>
-                            p.name.includes(val) ||
-                            p.code?.includes(val) ||
-                            p.barcode?.includes(val),
-                        );
-                        setSearchResults(matches.slice(0, 8));
-                        setShowSearchDropdown(true);
-                      } else {
-                        setSearchResults([]);
-                        setShowSearchDropdown(false);
-                      }
+                      setShowSearchDropdown(Boolean(val.trim()));
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        const p =
-                          findByCode(products, q) || products.find((x) => x.name.includes(q));
+                        const exact = findByCode(products, q);
+                        const matches = !exact && q.trim() ? rankedProducts : [];
+                        const p = exact ?? (matches.length === 1 ? matches[0] : undefined);
                         if (p) {
                           addToCart(p, 1, defaultTier);
-                          setSearchResults([]);
                           setShowSearchDropdown(false);
-                        } else {
-                          toast.error("الصنف غير موجود");
+                        } else if (q.trim()) {
+                          toast.error(
+                            matches.length > 1 ? "اختر صنفاً من النتائج" : "الصنف غير موجود",
+                          );
                         }
                       }
                       if (e.key === "Escape") {
-                        setSearchResults([]);
                         setShowSearchDropdown(false);
                       }
                     }}
                   />
-                  {showSearchDropdown && searchResults.length > 0 && (
+                  {showSearchDropdown && q.trim() && rankedProducts.length > 0 && (
                     <div className="absolute z-50 mt-1 w-full bg-card border border-border rounded-xl shadow-xl max-h-48 overflow-y-auto">
-                      {searchResults.map((p) => {
+                      {rankedProducts.slice(0, 8).map((p) => {
                         const stock = qty(p.id);
                         return (
                           <button
@@ -1319,7 +1318,6 @@ function SalesPage() {
                               ev.stopPropagation();
                               addToCart(p, 1, defaultTier);
                               setQ("");
-                              setSearchResults([]);
                               setShowSearchDropdown(false);
                             }}
                             disabled={!stock || stock <= 0}
@@ -1364,46 +1362,39 @@ function SalesPage() {
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 max-h-[70vh] overflow-y-auto p-2">
-                {products
-                  .filter(
-                    (p) =>
-                      !q || p.name.includes(q) || p.code?.includes(q) || p.barcode?.includes(q),
-                  )
-                  .slice(0, 36)
-                  .map((p) => {
-                    const stock = qty(p.id);
-                    const lowStock =
-                      Number(p.reorder_level) > 0 && stock <= Number(p.reorder_level);
-                    return (
-                      <button
-                        key={p.id}
-                        onClick={() => addToCart(p, 1, defaultTier)}
-                        disabled={!stock || stock <= 0}
-                        className={cn(
-                          "rounded-xl p-3 text-right hover:border-primary border transition-all flex flex-col justify-between h-32 group",
-                          !stock || stock <= 0
-                            ? "bg-muted/50 text-muted-foreground cursor-not-allowed opacity-50"
-                            : "bg-card shadow-sm border-border hover:bg-accent/50",
-                          lowStock && "border-amber-200 hover:border-amber-400",
-                        )}
-                      >
-                        <div className="font-semibold text-sm line-clamp-2 text-foreground">
-                          {p.name}
-                        </div>
-                        <div className="mt-auto flex justify-between items-end pt-2">
-                          <span className="text-primary font-bold text-sm">
-                            {Number(getPriceByKey(p, defaultTier) ?? p.price).toLocaleString()} ر.ي
-                          </span>
-                          <Badge
-                            variant={lowStock ? "destructive" : "secondary"}
-                            className="text-xs px-2 py-1"
-                          >
-                            {lowStock ? "ناقص" : `رصيد: ${stock}`}
-                          </Badge>
-                        </div>
-                      </button>
-                    );
-                  })}
+                {rankedProducts.slice(0, 36).map((p) => {
+                  const stock = qty(p.id);
+                  const lowStock = Number(p.reorder_level) > 0 && stock <= Number(p.reorder_level);
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => addToCart(p, 1, defaultTier)}
+                      disabled={!stock || stock <= 0}
+                      className={cn(
+                        "rounded-xl p-3 text-right hover:border-primary border transition-all flex flex-col justify-between h-32 group",
+                        !stock || stock <= 0
+                          ? "bg-muted/50 text-muted-foreground cursor-not-allowed opacity-50"
+                          : "bg-card shadow-sm border-border hover:bg-accent/50",
+                        lowStock && "border-amber-200 hover:border-amber-400",
+                      )}
+                    >
+                      <div className="font-semibold text-sm line-clamp-2 text-foreground">
+                        {p.name}
+                      </div>
+                      <div className="mt-auto flex justify-between items-end pt-2">
+                        <span className="text-primary font-bold text-sm">
+                          {Number(getPriceByKey(p, defaultTier) ?? p.price).toLocaleString()} ر.ي
+                        </span>
+                        <Badge
+                          variant={lowStock ? "destructive" : "secondary"}
+                          className="text-xs px-2 py-1"
+                        >
+                          {lowStock ? "ناقص" : `رصيد: ${stock}`}
+                        </Badge>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1753,6 +1744,24 @@ function SalesPage() {
               </div>
               <BarcodeScanner onDetected={onScan} />
             </div>
+
+            {q.trim() && (
+              <div className="flex flex-wrap gap-2" aria-label="نتائج بحث الأصناف">
+                {rankedProducts.slice(0, 12).map((product) => (
+                  <Button
+                    key={product.id}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addToCart(product)}
+                  >
+                    {product.name} {product.code ? `· ${product.code}` : ""}
+                  </Button>
+                ))}
+                {!rankedProducts.length && (
+                  <p className="text-sm text-muted-foreground">لا توجد أصناف مطابقة</p>
+                )}
+              </div>
+            )}
 
             <div className="rounded-lg border overflow-x-auto">
               <table className="w-full text-sm">

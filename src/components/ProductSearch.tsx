@@ -143,11 +143,11 @@ export function ProductSearch({
       case "exact":
         return "مطابقة تامة";
       case "prefix":
-        return "بداية الاسم";
+        return "بداية الحقل";
       case "word-start":
         return "بداية كلمة";
       case "contains":
-        return "يحتوي على";
+        return "مطابقة الكلمات";
       default:
         return "";
     }
@@ -192,10 +192,7 @@ export function ProductSearch({
                 onMouseEnter={() => setHighlightedIndex(index)}
               >
                 <div className="flex-1 text-start min-w-0">
-                  <div
-                    className="font-medium truncate"
-                    dangerouslySetInnerHTML={{ __html: result.highlightedName }}
-                  />
+                  <div className="font-medium truncate">{result.product.name}</div>
                   <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-muted-foreground">
                     {result.product.code && (
                       <span className="flex items-center gap-1">

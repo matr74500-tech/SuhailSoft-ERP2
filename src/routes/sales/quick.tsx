@@ -82,8 +82,10 @@ import {
   formatCurrency,
   formatNumber,
   indexSearchFields,
-  matchesIndexedFields,
-  normalizeArabic,
+  exactProductIdentifier,
+  productSearchFields,
+  rankSearchIndex,
+  searchPeople,
 } from "@/lib/arabic";
 
 export const Route = createFileRoute("/sales/quick")({
@@ -201,21 +203,13 @@ export function QuickSalePage() {
   }, [inventoryProducts]);
 
   const productSearchIndex = useMemo(
-    () =>
-      indexSearchFields(products, (product) => [
-        product.name,
-        product.code,
-        product.barcode,
-        product.custom_barcode,
-      ]),
+    () => indexSearchFields(products, productSearchFields),
     [products],
   );
-  const matchingProducts = useMemo(() => {
-    const query = normalizeArabic(searchQuery);
-    return productSearchIndex
-      .filter(({ fields }) => matchesIndexedFields(fields, query))
-      .map(({ item }) => item);
-  }, [productSearchIndex, searchQuery]);
+  const matchingProducts = useMemo(
+    () => rankSearchIndex(productSearchIndex, searchQuery, exactProductIdentifier),
+    [productSearchIndex, searchQuery],
+  );
 
   useEffect(() => {
     Promise.all([
@@ -1274,26 +1268,24 @@ export function QuickSalePage() {
               >
                 <User className="h-4 w-4 mr-2" /> نقدي (بدون عميل)
               </Button>
-              {customers
-                .filter((c) => c.name.toLowerCase().includes(customerQuery.toLowerCase()))
-                .map((c) => (
-                  <Button
-                    key={c.id}
-                    variant="outline"
-                    className="w-full justify-start gap-3"
-                    onClick={() => {
-                      setSelectedCustomer(c);
-                      setShowCustomerDialog(false);
-                    }}
-                  >
-                    <div className="flex-1 text-right">
-                      <div className="font-medium">{c.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        رصيد: {formatNumber(c.balance_yer || 0)} ر.ي
-                      </div>
+              {searchPeople(customers, customerQuery).map((c) => (
+                <Button
+                  key={c.id}
+                  variant="outline"
+                  className="w-full justify-start gap-3"
+                  onClick={() => {
+                    setSelectedCustomer(c);
+                    setShowCustomerDialog(false);
+                  }}
+                >
+                  <div className="flex-1 text-right">
+                    <div className="font-medium">{c.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      رصيد: {formatNumber(c.balance_yer || 0)} ر.ي
                     </div>
-                  </Button>
-                ))}
+                  </div>
+                </Button>
+              ))}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowCustomerDialog(false)}>

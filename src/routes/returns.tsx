@@ -1,3 +1,4 @@
+import { searchRows } from "@/lib/arabic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -181,14 +182,10 @@ function ReturnsPage() {
     };
   }, [selected, productMap]);
 
-  const filteredInvoices = useMemo(() => {
-    const term = q.trim();
-    if (!term) return invoices;
-    return invoices.filter((inv) => {
-      const hay = `${inv.number} ${inv.customer_name ?? ""}`.toLowerCase();
-      return hay.includes(term.toLowerCase());
-    });
-  }, [invoices, q]);
+  const filteredInvoices = useMemo(
+    () => searchRows(invoices, q, (row) => [row.number, row.customer_name]),
+    [invoices, q],
+  );
 
   const updateLine = (salesItemId: string, patch: Partial<ReturnLine>) => {
     setLines((prev) => prev.map((l) => (l.salesItemId === salesItemId ? { ...l, ...patch } : l)));

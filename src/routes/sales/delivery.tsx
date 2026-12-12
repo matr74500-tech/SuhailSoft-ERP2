@@ -1,3 +1,4 @@
+import { searchPeople, searchProductRows, searchRows } from "@/lib/arabic";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -195,6 +196,7 @@ function DeliveryNotesPage() {
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [notes, setNotes] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [customerSearch, setCustomerSearch] = useState("");
   const [showInvoiceSearch, setShowInvoiceSearch] = useState(false);
   const [showProductSearch, setShowProductSearch] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -250,33 +252,20 @@ function DeliveryNotesPage() {
     else setInvoices([]);
   }, [selectedCustomer, loadInvoicesForCustomer]);
 
-  const filteredProducts = useMemo(() => {
-    if (!searchQuery.trim()) return products;
-    const q = searchQuery.trim().toLowerCase();
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.code?.toLowerCase().includes(q) ||
-        p.barcode?.includes(q) ||
-        p.custom_barcode?.includes(q),
-    );
-  }, [products, searchQuery]);
+  const filteredProducts = useMemo(
+    () => searchProductRows(products, searchQuery),
+    [products, searchQuery],
+  );
 
-  const filteredInvoices = useMemo(() => {
-    if (!searchQuery.trim()) return invoices;
-    const q = searchQuery.trim().toLowerCase();
-    return invoices.filter(
-      (inv) => inv.number?.toString().includes(q) || inv.customer_name?.toLowerCase().includes(q),
-    );
-  }, [invoices, searchQuery]);
+  const filteredInvoices = useMemo(
+    () => searchRows(invoices, searchQuery, (row) => [row.number, row.customer_name]),
+    [invoices, searchQuery],
+  );
 
-  const filteredNotes = useMemo(() => {
-    if (!searchQuery.trim()) return deliveryNotes;
-    const q = searchQuery.trim().toLowerCase();
-    return deliveryNotes.filter(
-      (dn) => dn.number?.toString().includes(q) || dn.customer_name?.toLowerCase().includes(q),
-    );
-  }, [deliveryNotes, searchQuery]);
+  const filteredNotes = useMemo(
+    () => searchRows(deliveryNotes, searchQuery, (row) => [row.number, row.customer_name]),
+    [deliveryNotes, searchQuery],
+  );
 
   const totals = useMemo(() => {
     let subtotal = 0;
@@ -976,8 +965,9 @@ function DeliveryNotesPage() {
           </DialogHeader>
           <div className="space-y-3 p-4">
             <Input
-              placeholder="بحث..."
-              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="اسم العميل أو هاتفه أو كوده…"
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
               autoFocus
             />
             <div className="max-h-64 overflow-y-auto space-y-1">
@@ -991,26 +981,24 @@ function DeliveryNotesPage() {
               >
                 <User className="h-4 w-4 mr-2" /> نقدي
               </Button>
-              {customers
-                .filter((c) => c.name.toLowerCase().includes(searchQuery.toLowerCase()))
-                .map((c) => (
-                  <Button
-                    key={c.id}
-                    variant="outline"
-                    className="w-full justify-start gap-3"
-                    onClick={() => {
-                      setSelectedCustomer(c);
-                      setShowCustomerDialog(false);
-                    }}
-                  >
-                    <div className="flex-1 text-right">
-                      <div className="font-medium">{c.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        رصيد: {formatNumber(c.balance_yer || 0)}
-                      </div>
+              {searchPeople(customers, customerSearch).map((c) => (
+                <Button
+                  key={c.id}
+                  variant="outline"
+                  className="w-full justify-start gap-3"
+                  onClick={() => {
+                    setSelectedCustomer(c);
+                    setShowCustomerDialog(false);
+                  }}
+                >
+                  <div className="flex-1 text-right">
+                    <div className="font-medium">{c.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      رصيد: {formatNumber(c.balance_yer || 0)}
                     </div>
-                  </Button>
-                ))}
+                  </div>
+                </Button>
+              ))}
             </div>
           </div>
         </DialogContent>

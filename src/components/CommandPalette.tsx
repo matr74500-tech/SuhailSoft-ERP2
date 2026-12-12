@@ -1,4 +1,6 @@
 "use client";
+
+import { matchesSearch } from "@/lib/arabic";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -357,7 +359,12 @@ export function CommandPalette() {
         <DialogHeader>
           <DialogTitle>التنقل السريع</DialogTitle>
         </DialogHeader>
-        <Command className="w-full max-w-2xl">
+        <Command
+          className="w-full max-w-2xl"
+          filter={(value, search, keywords) =>
+            matchesSearch([value, ...(keywords ?? [])], search) ? 1 : 0
+          }
+        >
           <CommandInput ref={inputRef} placeholder="ابحث عن صفحة أو إجراء…" className="text-lg" />
           <CommandList>
             <CommandEmpty>لا توجد نتائج</CommandEmpty>
@@ -365,6 +372,8 @@ export function CommandPalette() {
               {filteredCommands.map((cmd) => (
                 <CommandItem
                   key={cmd.to}
+                  value={cmd.to}
+                  keywords={[cmd.label, cmd.description, cmd.shortcut ?? ""]}
                   onSelect={() => {
                     navigate({ to: cmd.to as never, search: (cmd.search || {}) as never });
                     setOpen(false);

@@ -8,7 +8,7 @@ import { BarcodeScanner } from "@/components/BarcodeScanner";
 import { ProductDialog } from "@/components/ProductDialog";
 import { useInventory } from "@/hooks/use-inventory";
 import { countDiff, findByCode } from "@/lib/inventory-utils";
-import { matchesSearch } from "@/lib/arabic";
+import { searchProductRows } from "@/lib/arabic";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -48,10 +48,7 @@ function StocktakePage() {
   const scannedRef = useRef<string | null>(null);
   const quantityRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const warehouse = wh || warehouses[0]?.id || undefined;
-  const list = useMemo(
-    () => products.filter((p) => matchesSearch([p.name, p.barcode], q)),
-    [products, q],
-  );
+  const list = useMemo(() => searchProductRows(products, q), [products, q]);
   const scannedProduct = scannedId ? products.find((p) => p.id === scannedId) : undefined;
 
   async function save(productId: string) {

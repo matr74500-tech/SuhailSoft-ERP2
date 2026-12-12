@@ -1,3 +1,9 @@
+import {
+  exactProductIdentifier,
+  indexSearchFields,
+  productSearchFields,
+  rankSearchIndex,
+} from "@/lib/arabic";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -121,7 +127,7 @@ const REQUIRED_FIELDS = [
 function AdminInventoryPage() {
   const { canAction, session } = useAuth();
   const user = session?.user;
-  const [products, setProducts] = useState<Product[]>([]);
+  const [catalog, setCatalog] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -132,7 +138,6 @@ function AdminInventoryPage() {
   const [showMissingOnly, setShowMissingOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize] = useState(50);
-  const [totalCount, setTotalCount] = useState(0);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [bulkAction, setBulkAction] = useState<
@@ -154,41 +159,52 @@ function AdminInventoryPage() {
 
       // Products are read through the permission-aware lookup; direct table reads are denied.
       const { data: visible, error } = await supabase.rpc("visible_products");
-      const q = searchQuery.trim().toLowerCase();
-      const all = ((visible ?? []) as unknown as Product[])
-        .filter((p) => !q || (p.name ?? "").toLowerCase().includes(q))
-        .filter((p) => filterCategory === "all" || p.category_id === filterCategory)
-        .filter((p) => filterWarehouse === "all" || p.warehouse_id === filterWarehouse)
-        .filter(
-          (p) =>
-            !showMissingOnly ||
-            !p.code ||
-            !p.barcode ||
-            !p.custom_barcode ||
-            !p.category_id ||
-            !p.warehouse_id ||
-            (p.price || 0) <= 0 ||
-            (p.cost || 0) <= 0,
-        )
-        .sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
-      const count = all.length;
-      const data = all.slice((page - 1) * pageSize, page * pageSize);
-
       if (error) throw error;
-      setProducts(data ?? []);
-      setTotalCount(count ?? 0);
+      setCatalog(
+        ((visible ?? []) as unknown as Product[]).sort((a, b) =>
+          String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
+        ),
+      );
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, filterCategory, filterWarehouse, showMissingOnly, page, pageSize]);
+  }, []);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  const filteredProducts = useMemo(() => products, [products]);
+  const searchIndex = useMemo(() => indexSearchFields(catalog, productSearchFields), [catalog]);
+  const matches = useMemo(
+    () =>
+      rankSearchIndex(
+        searchIndex.filter(
+          ({ item: p }) =>
+            (filterCategory === "all" || p.category_id === filterCategory) &&
+            (filterWarehouse === "all" || p.warehouse_id === filterWarehouse) &&
+            (!showMissingOnly ||
+              !p.code ||
+              !p.barcode ||
+              !p.custom_barcode ||
+              !p.category_id ||
+              !p.warehouse_id ||
+              (p.price || 0) <= 0 ||
+              (p.cost || 0) <= 0),
+        ),
+        searchQuery,
+        exactProductIdentifier,
+      ),
+    [searchIndex, searchQuery, filterCategory, filterWarehouse, showMissingOnly],
+  );
+  const totalCount = matches.length;
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(totalCount / pageSize)));
+  const products = useMemo(
+    () => matches.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [matches, currentPage, pageSize],
+  );
+  const filteredProducts = products;
 
   const stats = useMemo(() => {
     const withMissing = products.filter(
@@ -540,13 +556,22 @@ function AdminInventoryPage() {
                   <Input
                     placeholder="بحث بالاسم، الكود، الباركود..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setPage(1);
+                    }}
                     className="pl-10"
                   />
                 </div>
                 <div>
                   <Label>الفئة</Label>
-                  <Select value={filterCategory} onValueChange={setFilterCategory}>
+                  <Select
+                    value={filterCategory}
+                    onValueChange={(value) => {
+                      setFilterCategory(value);
+                      setPage(1);
+                    }}
+                  >
                     <SelectTrigger>
                       <SelectValue placeholder="الكل" />
                     </SelectTrigger>
@@ -562,7 +587,13 @@ function AdminInventoryPage() {
                 </div>
                 <div>
                   <Label>المستودع</Label>
-                  <Select value={filterWarehouse} onValueChange={setFilterWarehouse}>
+                  <Select
+                    value={filterWarehouse}
+                    onValueChange={(value) => {
+                      setFilterWarehouse(value);
+                      setPage(1);
+                    }}
+                  >
                     <SelectTrigger>
                       <SelectValue placeholder="الكل" />
                     </SelectTrigger>
@@ -579,7 +610,10 @@ function AdminInventoryPage() {
                 <div className="flex items-center gap-2">
                   <Button
                     variant={showMissingOnly ? "default" : "outline"}
-                    onClick={() => setShowMissingOnly(!showMissingOnly)}
+                    onClick={() => {
+                      setShowMissingOnly(!showMissingOnly);
+                      setPage(1);
+                    }}
                     className="flex items-center gap-1"
                   >
                     <AlertCircle className="h-4 w-4" /> ناقصة فقط
@@ -833,19 +867,19 @@ function AdminInventoryPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => setPage((p) => Math.max(1, p - 1))}
-                            disabled={page === 1}
+                            onClick={() => setPage(currentPage - 1)}
+                            disabled={currentPage === 1}
                           >
                             <ChevronLeft className="h-4 w-4" />
                           </Button>
                           <span className="px-2">
-                            صفحة {page} من {totalPages}
+                            صفحة {currentPage} من {totalPages}
                           </span>
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                            disabled={page === totalPages}
+                            onClick={() => setPage(currentPage + 1)}
+                            disabled={currentPage === totalPages}
                           >
                             <ChevronRight className="h-4 w-4" />
                           </Button>

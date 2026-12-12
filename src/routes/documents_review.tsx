@@ -1,3 +1,4 @@
+import { serverSearchFilters } from "@/lib/server-search";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -201,8 +202,12 @@ function DocumentsReviewPage() {
   const [showExportDialog, setShowExportDialog] = useState(false);
 
   // Fetch data from server with pagination, sorting, filtering
+  const latestRequest = useRef<AbortController | null>(null);
   const fetchData = useCallback(
     async (tabName: DocTab) => {
+      latestRequest.current?.abort();
+      const request = new AbortController();
+      latestRequest.current = request;
       setLoading(true);
       try {
         const from = page * pageSize;
@@ -217,29 +222,39 @@ function DocumentsReviewPage() {
                   .from("vouchers")
                   .select("*", { count: "exact" })
                   .eq("kind", tabName === "receipts" ? "receipt" : "payment");
-        let query = baseQuery.order(sortBy, { ascending: !sortDesc }).range(from, to);
+        let query = baseQuery.order(sortBy, { ascending: !sortDesc }).order("id").range(from, to);
 
         if (statusFilter !== "all") query = query.eq("status", statusFilter);
-        if (dateFrom) query = query.gte(dateMode === "doc" ? "created_at" : "created_at", dateFrom);
-        if (dateTo) query = query.lte(dateMode === "doc" ? "created_at" : "created_at", dateTo);
-        if (search.trim()) {
-          const q = search.trim();
-          if (tabName === "sales" || tabName === "returns") {
-            query = query.or(`customer_name.ilike.%${q}%,notes.ilike.%${q}%,number.ilike.%${q}%`);
-          } else {
-            query = query.or(`payee.ilike.%${q}%,notes.ilike.%${q}%,number.ilike.%${q}%`);
+        if (onlyBackdated) query = query.eq("is_backdated", true);
+        const dateColumn = dateMode === "doc" ? "document_date" : "created_at";
+        if (dateFrom) query = query.gte(dateColumn, dateFrom);
+        if (dateTo) {
+          if (dateMode === "doc") query = query.lte(dateColumn, dateTo);
+          else {
+            const nextDay = new Date(`${dateTo}T00:00:00Z`);
+            nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+            query = query.lt(dateColumn, nextDay.toISOString());
           }
         }
+        const partyColumn =
+          tabName === "sales" || tabName === "returns" ? "customer_name" : "payee";
+        for (const filter of serverSearchFilters(
+          search,
+          [partyColumn, "notes", "display_number"],
+          "number",
+        )) {
+          query = query.or(filter);
+        }
 
-        const { data: rows, error, count } = await query;
+        const { data: rows, error, count } = await query.abortSignal(request.signal);
+        if (request.signal.aborted) return;
         if (error) throw error;
 
         // Transform data to match expected shape with computed fields
         const transformedRows = (rows ?? []).map((row) => ({
           ...row,
-          display_number: row.number?.toString() ?? "",
-          document_date: row.created_at?.slice(0, 10) ?? "",
-          is_backdated: false,
+          display_number: row.display_number ?? row.number?.toString() ?? "",
+          document_date: row.document_date ?? row.created_at?.slice(0, 10) ?? "",
           customer_name:
             (row as unknown as { customer_name?: string | null }).customer_name ??
             (row as unknown as { payee?: string | null }).payee ??
@@ -249,18 +264,38 @@ function DocumentsReviewPage() {
         setData((prev) => ({ ...prev, [tabName]: transformedRows }));
         setTotalCount((prev) => ({ ...prev, [tabName]: count ?? 0 }));
       } catch (e: unknown) {
-        toast.error((e instanceof Error ? e.message : String(e)) || "تعذر التحميل");
+        if (!request.signal.aborted) {
+          setData((prev) => ({ ...prev, [tabName]: [] }));
+          setTotalCount((prev) => ({ ...prev, [tabName]: 0 }));
+          toast.error((e instanceof Error ? e.message : String(e)) || "تعذر التحميل");
+        }
       } finally {
-        setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       }
     },
-    [page, pageSize, search, dateFrom, dateTo, dateMode, statusFilter, sortBy, sortDesc],
+    [
+      page,
+      pageSize,
+      search,
+      dateFrom,
+      dateTo,
+      dateMode,
+      statusFilter,
+      onlyBackdated,
+      sortBy,
+      sortDesc,
+    ],
   );
 
   useEffect(() => {
-    fetchData(tab);
+    setLoading(true);
     setSelectedRows(new Set());
     setSelectAll(false);
+    const timer = window.setTimeout(() => void fetchData(tab), 250);
+    return () => {
+      window.clearTimeout(timer);
+      latestRequest.current?.abort();
+    };
   }, [fetchData, tab]);
 
   const currentData = useMemo(() => data[tab] ?? [], [data, tab]);
@@ -531,6 +566,7 @@ function DocumentsReviewPage() {
                 <Input
                   placeholder="رقم، عميل/طرف، ملاحظة..."
                   value={search}
+                  maxLength={80}
                   onChange={(e) => {
                     setSearch(e.target.value);
                     setPage(0);

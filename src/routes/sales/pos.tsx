@@ -1,3 +1,10 @@
+import {
+  exactProductIdentifier,
+  indexSearchFields,
+  productSearchFields,
+  rankSearchIndex,
+  searchPeople,
+} from "@/lib/arabic";
 import { postSaleDocument, saveSaleDraft } from "@/lib/sales-documents";
 import { shareTextOrFile } from "@/lib/share";
 import { useState, useEffect, useRef, useCallback, useMemo, useEffectEvent } from "react";
@@ -157,7 +164,6 @@ function POSPage() {
   const user = session?.user;
   const { setting: theme } = useUiTheme();
   const [products, setProducts] = useState<Product[]>([]);
-  const [filteredProducts, setFilteredProducts] = useState<Product[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -196,34 +202,25 @@ function POSPage() {
   useEffect(() => {
     if (!invLoading) {
       setProducts(inventoryProducts);
-      setFilteredProducts(inventoryProducts);
       setIsLoading(false);
     }
   }, [inventoryProducts, invLoading]);
 
-  useEffect(() => {
-    let result = products;
-    if (selectedCategory !== "all") {
-      result = result.filter(
-        (p) =>
-          p.category_id === selectedCategory ||
-          (typeof p.attributes === "object" && !Array.isArray(p.attributes)
-            ? p.attributes["category"]
-            : undefined) === selectedCategory,
-      );
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      result = result.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.code?.toLowerCase().includes(q) ||
-          p.barcode?.includes(q) ||
-          p.custom_barcode?.includes(q),
-      );
-    }
-    setFilteredProducts(result);
-  }, [products, selectedCategory, searchQuery]);
+  const searchIndex = useMemo(() => indexSearchFields(products, productSearchFields), [products]);
+  const filteredProducts = useMemo(() => {
+    const eligible =
+      selectedCategory === "all"
+        ? searchIndex
+        : searchIndex.filter(
+            ({ item: p }) =>
+              p.category_id === selectedCategory ||
+              (p.attributes &&
+                typeof p.attributes === "object" &&
+                !Array.isArray(p.attributes) &&
+                p.attributes["category"] === selectedCategory),
+          );
+    return rankSearchIndex(eligible, searchQuery, exactProductIdentifier);
+  }, [searchIndex, selectedCategory, searchQuery]);
 
   const totals = useMemo(() => {
     const subtotal = cart.reduce((s, i) => s + i.qty * i.price, 0);
@@ -1238,12 +1235,7 @@ function CustomerSelector({ onSelect }: { onSelect: (c: Customer) => void }) {
       });
   }, []);
 
-  const filtered = customers.filter(
-    (c) =>
-      c.name.toLowerCase().includes(search.toLowerCase()) ||
-      c.phone?.includes(search) ||
-      c.code?.toString().includes(search),
-  );
+  const filtered = searchPeople(customers, search);
 
   return (
     <div className="space-y-2">
